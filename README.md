@@ -43,8 +43,9 @@ Then in Claude Code: `/ratio-golden some-video.mp4` or "golden ratio check on pa
 
 ## Overlay (`--show`)
 
-Gold phi grid, white golden spiral (corner nearest the subject), cyan ring on the subject, a line + dot to the
-nearest golden point in the score colour (red → yellow → green), score number top-left.
+Anti-aliased, see-through: white phi hairlines and golden spiral (corner nearest the subject) with a soft shadow, a
+ring on the subject, a line + glowing dot to the nearest golden point in the score colour (coral → amber → mint),
+and the score in a rounded pill top-left.
 The drawn spiral/target only switches when another one is clearly closer (0.02), so a subject on the centre line
 does not flicker; the CSV always has the raw per-frame result. With an image as `--show` target, a video input gives
 its last frame.
@@ -53,8 +54,8 @@ its last frame.
 
 `cargo test`: spiral geometry, scores, saliency on a synthetic box, flat frames, hold logic; end to end: a synthetic
 640x360 video (hidden and visible CSV byte-identical, box on the phi point → score ≥ 90, centre → ~29, overlay keeps
-size/frame count/audio, gold line pixel check), a still image in and a real PNG out, and refusing to overwrite the input.
-Speed on 1080p60 game footage: ~113 fps hidden, ~63 fps with the overlay (about 1.2 GB RAM).
+size/frame count/audio, phi line pixel check), a still image in and a real PNG out, and refusing to overwrite the input.
+Speed on 1080p60 game footage: ~113 fps hidden, ~63 fps with the old pixel overlay (about 1.2 GB RAM); the anti-aliased overlay runs at ~45 fps on 1920x804.
 
 ## Limits
 
