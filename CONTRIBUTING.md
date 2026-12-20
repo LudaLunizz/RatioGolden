@@ -5,14 +5,22 @@ commands; the [README](README.md) says what RatioGolden does.
 
 ## Setup
 
-TODO(secure-tree): table of the main paths and what they are, plus what is needed to build.
+| Path | What it is |
+|------|------------|
+| `src/main.rs` | the whole program: saliency, golden targets, score, overlay drawing, ffmpeg pipes |
+| `tests/e2e.rs` | end-to-end tests on synthetic video and images made with ffmpeg |
+| `skill/ratio-golden/SKILL.md` | the Claude Code skill (videos, images, PDFs, office documents) |
+
+Needs a Rust toolchain (edition 2024, Rust 1.85 or newer) and `ffmpeg` + `ffprobe` on PATH (also for the tests).
+There are no crate dependencies.
 
 ## Before you open a pull request
 
 These are what CI runs (`.github/workflows/`):
 
 ```sh
-TODO(secure-tree): the exact CI commands
+cargo clippy --all-targets -- -D warnings
+cargo test
 ```
 
 ## Conventions
