@@ -21,7 +21,9 @@ Pick the route by file type (`file --mime-type -b FILE` when the extension is un
    `--csv "${p%.png}.golden.csv"` (and `--show "${p%.png}.golden.png"` when asked). Ask for a page range if the PDF has more than 50 pages (`pdfinfo`).
    Afterwards, copy the overlays and CSVs the user wants into a `STEM.golden/` folder next to the PDF.
 4. **Office document** (docx, odt, pptx, odp, xlsx, ...): convert it to PDF first
-   (`soffice --headless --convert-to pdf --outdir "$(mktemp -d)" FILE`), then take route 3.
+   (`timeout 120 soffice --headless --convert-to pdf --outdir "$(mktemp -d)" FILE`), then take route 3.
+   "source file could not be loaded" usually means the LibreOffice part for that type is not installed
+   (Debian/Ubuntu: `libreoffice-writer` for text, `-impress` for slides, `-calc` for sheets): tell the user, don't install it yourself.
 5. Anything else (text, audio, archives): say there is nothing visual to score and stop.
 
 **Reading the result.** The program's last lines give the frames, how many have a subject, the mean score and the % of frames >= 70. The CSV columns are `frame, time_s, subject_x, subject_y, grid_point, grid_dist, spiral_eye, spiral_dist, match, score` (0-1 coordinates, y down; empty = no clear subject).
