@@ -1,0 +1,13 @@
+[package]
+name = "ratio-golden"
+version = "0.1.0"
+edition = "2024"
+description = "Scores the golden-ratio composition of every frame of a video or image (CSV, optional overlay)"
+license = "GPL-3.0-only"
+repository = "https://github.com/LudaLunizz/RatioGolden"
+publish = false
+
+[dependencies]
+
+[profile.release]
+codegen-units = 1

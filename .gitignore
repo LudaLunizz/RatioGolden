@@ -1,0 +1,4 @@
+/target
+*.golden.csv
+*.golden.mp4
+*.golden.png

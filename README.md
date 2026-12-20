@@ -1,0 +1,68 @@
+# Ratio Golden
+
+Scores the golden-ratio composition of every frame of a video, an image, or (through the Claude Code skill) every
+page of a PDF or office document. Rust, std only; needs `ffmpeg` + `ffprobe`.
+
+```
+ratio-golden VIDEO                         # hidden: CSV only (./<name>.golden.csv)
+ratio-golden VIDEO --csv OUT.csv           # hidden, own CSV path
+ratio-golden VIDEO --show OUT.mp4          # visible: CSV + video with the overlay (audio copied)
+ratio-golden IMAGE --show OUT.png          # an image in, the overlay as an image out (png/jpg/webp/bmp/tiff)
+```
+
+## What's new in 0.1.0
+
+First release: per-frame scoring for video and images, the overlay as a video or an image, and the
+`ratio-golden` skill for Claude Code (videos, images, PDFs, office documents).
+
+## Install
+
+```
+git clone https://github.com/LudaLunizz/RatioGolden && cd RatioGolden
+cargo build --release
+install -m 755 target/release/ratio-golden ~/.local/bin/       # or anywhere on your PATH
+ln -s "$PWD/skill/ratio-golden" ~/.claude/skills/ratio-golden   # the Claude Code skill
+```
+
+The skill also uses `pdftoppm` (poppler-utils) for PDFs and `soffice` (LibreOffice) for office documents.
+Then in Claude Code: `/ratio-golden some-video.mp4` or "golden ratio check on page 3 of report.pdf, show it".
+
+## What it calculates per frame
+
+1. **Subject**: frequency-tuned saliency (Achanta 2009) on a 160-cell-wide grid: each cell's Lab colour distance
+   to the frame's mean colour. Subject = the saliency-weighted centre (weights ^4). Flat frames (max ΔE < 3) have no subject.
+2. **Golden targets** (normalized 0-1, y down):
+   - phi grid points: x, y ∈ {0.382, 0.618}
+   - golden-spiral eyes: x, y ∈ {0.276, 0.724} (the spiral is stretched to the frame like Lightroom/Photoshop crop overlays)
+3. **Score** 0-100: 100 on a target, 0 at distance 0.236 (the gap between the two phi lines). Centre of frame ≈ 29.
+
+## CSV columns
+
+`frame, time_s, subject_x, subject_y, grid_point, grid_dist, spiral_eye, spiral_dist, match, score`
+(`match` = `grid` or `spiral`, whichever is closer; empty fields = no subject in that frame.)
+
+## Overlay (`--show`)
+
+Gold phi grid, white golden spiral (corner nearest the subject), cyan ring on the subject, a line + dot to the
+nearest golden point in the score colour (red → yellow → green), score number top-left.
+The drawn spiral/target only switches when another one is clearly closer (0.02), so a subject on the centre line
+does not flicker; the CSV always has the raw per-frame result. With an image as `--show` target, a video input gives
+its last frame.
+
+## Tests
+
+`cargo test`: spiral geometry, scores, saliency on a synthetic box, flat frames, hold logic; end to end: a synthetic
+640x360 video (hidden and visible CSV byte-identical, box on the phi point → score ≥ 90, centre → ~29, overlay keeps
+size/frame count/audio, gold line pixel check), a still image in and a real PNG out, and refusing to overwrite the input.
+Speed on 1080p60 game footage: ~113 fps hidden, ~63 fps with the overlay (about 1.2 GB RAM).
+
+## Limits
+
+- One subject point: two equally strong regions give a centre between them.
+- HUD/UI and text count as salient. Constant frame rate assumed for `time_s`. Output is tagged BT.709.
+
+## License
+
+GPL-3.0-only, see [LICENSE](LICENSE).
+
+Copyright © 2026 LudaLunizz.

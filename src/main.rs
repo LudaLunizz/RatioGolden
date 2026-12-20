@@ -1,0 +1,511 @@
+//! ratio-golden: finds the golden-ratio composition in every frame of a video or image.
+//!
+//! Per frame: a saliency map (Achanta 2009 frequency-tuned: each cell's Lab colour distance to
+//! the frame mean) gives the subject point; that point is measured against the four phi-grid
+//! points (0.382 / 0.618) and the four golden-spiral eyes (0.276 / 0.724).
+//! Hidden: writes a per-frame CSV. Visible (`--show OUT`): also renders the overlay video.
+//! Needs ffmpeg + ffprobe on PATH.
+
+use std::f64::consts::FRAC_PI_2;
+use std::fs::File;
+use std::io::{BufWriter, ErrorKind, Read, Write};
+use std::path::Path;
+use std::process::{Command, ExitCode, Stdio};
+
+const PHI: f64 = std::f64::consts::GOLDEN_RATIO;
+/// Analysis grid width in cells; the height follows the aspect ratio.
+const AW: usize = 160;
+/// Saliency weight exponent: higher locks the centroid harder onto the strongest region.
+const SHARP: i32 = 4;
+/// Frames whose strongest colour contrast is below this (CIE76 delta E) have no subject.
+const FLAT: f64 = 3.0;
+/// Normalized distance where the score reaches 0: the gap between the two phi lines (0.236).
+const SCORE_RANGE: f64 = 2.0 / PHI - 1.0;
+const CORNERS: [&str; 4] = ["top-left", "top-right", "bottom-left", "bottom-right"];
+
+const USAGE: &str = "usage: ratio-golden VIDEO|IMAGE [--csv OUT.csv] [--show OUT.mp4|OUT.png]
+  hidden (default): writes the per-frame CSV only (default ./<name>.golden.csv)
+  --show OUT.mp4:   also renders the video with the golden-ratio overlay (audio copied)
+  --show OUT.png:   image out (png/jpg/webp/...): the overlay on the image (last frame of a video)";
+
+/// Phi-grid line positions, normalized.
+fn grid() -> [f64; 2] {
+    [1.0 - 1.0 / PHI, 1.0 / PHI]
+}
+
+/// Golden-spiral eye offset, normalized (0.7236).
+fn eye() -> f64 {
+    PHI / 5f64.sqrt()
+}
+
+struct Target {
+    kind: &'static str,
+    corner: usize,
+    x: f64,
+    y: f64,
+}
+
+fn targets() -> Vec<Target> {
+    let ([lo, hi], e) = (grid(), eye());
+    let mut t = Vec::new();
+    for corner in 0..4 {
+        let (right, bottom) = (corner % 2 == 1, corner >= 2);
+        let pick = |far: bool, a: f64, b: f64| if far { b } else { a };
+        t.push(Target { kind: "grid", corner, x: pick(right, lo, hi), y: pick(bottom, lo, hi) });
+        t.push(Target { kind: "spiral", corner, x: pick(right, 1.0 - e, e), y: pick(bottom, 1.0 - e, e) });
+    }
+    t
+}
+
+/// Golden spiral with its eye in `corner`, as normalized (x, y) points, y down.
+/// Built in a golden rectangle [0,phi]x[0,1] (y up) from corner (0,0) inward, then stretched to the
+/// frame the way photo-editor crop overlays do.
+fn spiral(corner: usize) -> Vec<(f64, f64)> {
+    let ex = PHI * eye(); // 1.1708
+    let ey = 1.0 - eye(); // 0.2764
+    let (r0, a0) = (ex.hypot(ey), (-ey).atan2(-ex));
+    (0..=1200)
+        .map(|i| {
+            let turn = i as f64 / 100.0; // quarter turns; 12 shrink the radius to ~0.3 %
+            let (r, a) = (r0 * PHI.powf(-turn), a0 - turn * FRAC_PI_2);
+            let (u, v) = ((ex + r * a.cos()) / PHI, 1.0 - (ey + r * a.sin()));
+            (if corner % 2 == 1 { u } else { 1.0 - u }, if corner >= 2 { v } else { 1.0 - v })
+        })
+        .collect()
+}
+
+fn lab(r: f64, g: f64, b: f64) -> [f64; 3] {
+    let lin = |c: f64| {
+        let c = c / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    let (r, g, b) = (lin(r), lin(g), lin(b));
+    let f = |t: f64| if t > 0.008856 { t.cbrt() } else { 7.787 * t + 16.0 / 116.0 };
+    let fx = f((0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047);
+    let fy = f(0.2126 * r + 0.7152 * g + 0.0722 * b);
+    let fz = f((0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883);
+    [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
+}
+
+/// Box-downscales an RGB frame to the aw x ah analysis grid, in Lab.
+fn lab_grid(rgb: &[u8], w: usize, h: usize, aw: usize, ah: usize) -> Vec<[f64; 3]> {
+    let col: Vec<usize> = (0..w).map(|x| x * aw / w).collect();
+    let mut sum = vec![[0u64; 4]; aw * ah];
+    for (y, line) in rgb.chunks_exact(w * 3).enumerate() {
+        let row = y * ah / h * aw;
+        for (px, &c) in line.as_chunks::<3>().0.iter().zip(&col) {
+            let s = &mut sum[row + c];
+            s[0] += u64::from(px[0]);
+            s[1] += u64::from(px[1]);
+            s[2] += u64::from(px[2]);
+            s[3] += 1;
+        }
+    }
+    sum.iter()
+        .map(|s| {
+            let n = s[3].max(1) as f64;
+            lab(s[0] as f64 / n, s[1] as f64 / n, s[2] as f64 / n)
+        })
+        .collect()
+}
+
+/// Saliency-weighted centroid of the frame, normalized; None on a flat frame.
+fn subject(cells: &[[f64; 3]], aw: usize, ah: usize) -> Option<(f64, f64)> {
+    let n = cells.len() as f64;
+    let mean = cells.iter().fold([0.0; 3], |m, c| [m[0] + c[0] / n, m[1] + c[1] / n, m[2] + c[2] / n]);
+    let sal: Vec<f64> = cells
+        .iter()
+        .map(|c| ((c[0] - mean[0]).powi(2) + (c[1] - mean[1]).powi(2) + (c[2] - mean[2]).powi(2)).sqrt())
+        .collect();
+    let max = sal.iter().copied().fold(0.0, f64::max);
+    if max < FLAT {
+        return None;
+    }
+    let (mut sw, mut sx, mut sy) = (0.0, 0.0, 0.0);
+    for (i, s) in sal.iter().enumerate() {
+        let wgt = (s / max).powi(SHARP);
+        sw += wgt;
+        sx += wgt * ((i % aw) as f64 + 0.5);
+        sy += wgt * ((i / aw) as f64 + 0.5);
+    }
+    Some((sx / sw / aw as f64, sy / sw / ah as f64))
+}
+
+struct Analysis<'a> {
+    x: f64,
+    y: f64,
+    grid: (&'a Target, f64),
+    spiral: (&'a Target, f64),
+    score: f64,
+}
+
+impl<'a> Analysis<'a> {
+    fn best(&self) -> &'a Target {
+        if self.grid.1 <= self.spiral.1 { self.grid.0 } else { self.spiral.0 }
+    }
+}
+
+fn analyse(ts: &[Target], x: f64, y: f64) -> Analysis<'_> {
+    let nearest = |kind: &str| {
+        ts.iter()
+            .filter(|t| t.kind == kind)
+            .map(|t| (t, (t.x - x).hypot(t.y - y)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .expect("4 targets per kind")
+    };
+    let (grid, spiral) = (nearest("grid"), nearest("spiral"));
+    let score = 100.0 * (1.0 - grid.1.min(spiral.1) / SCORE_RANGE).max(0.0);
+    Analysis { x, y, grid, spiral, score }
+}
+
+struct Canvas<'a> {
+    px: &'a mut [u8],
+    w: usize,
+    h: usize,
+}
+
+const BLACK: [u8; 3] = [0, 0, 0];
+const GOLD: [u8; 3] = [255, 190, 40];
+const WHITE: [u8; 3] = [255, 255, 255];
+const CYAN: [u8; 3] = [0, 230, 255];
+/// 3x5 digits, row-major, MSB first.
+const DIGITS: [u16; 10] = [
+    0b111_101_101_101_111, 0b010_110_010_010_111, 0b111_001_111_100_111, 0b111_001_111_001_111,
+    0b101_101_111_001_001, 0b111_100_111_001_111, 0b111_100_111_101_111, 0b111_001_001_001_001,
+    0b111_101_111_101_111, 0b111_101_111_001_111,
+];
+
+impl Canvas<'_> {
+    fn dot(&mut self, x: f64, y: f64, r: f64, c: [u8; 3]) {
+        let (x0, x1) = ((x - r).floor().max(0.0) as usize, ((x + r).ceil() as usize).min(self.w));
+        let (y0, y1) = ((y - r).floor().max(0.0) as usize, ((y + r).ceil() as usize).min(self.h));
+        for yy in y0..y1 {
+            for xx in x0..x1 {
+                if (xx as f64 + 0.5 - x).powi(2) + (yy as f64 + 0.5 - y).powi(2) <= r * r {
+                    let i = (yy * self.w + xx) * 3;
+                    self.px[i..i + 3].copy_from_slice(&c);
+                }
+            }
+        }
+    }
+
+    /// Polyline in normalized coordinates, with a dark outline so it reads on any background.
+    fn poly(&mut self, pts: &[(f64, f64)], r: f64, c: [u8; 3]) {
+        let (w, h) = (self.w as f64, self.h as f64);
+        for (rad, col) in [(r + (r * 0.6).max(1.0), BLACK), (r, c)] {
+            for seg in pts.windows(2) {
+                let (ax, ay, bx, by) = (seg[0].0 * w, seg[0].1 * h, seg[1].0 * w, seg[1].1 * h);
+                let steps = ((bx - ax).hypot(by - ay) / (rad * 0.5).max(0.5)).ceil().max(1.0) as usize;
+                for i in 0..=steps {
+                    let t = i as f64 / steps as f64;
+                    self.dot(ax + (bx - ax) * t, ay + (by - ay) * t, rad, col);
+                }
+            }
+        }
+    }
+
+    fn darken(&mut self, x0: usize, y0: usize, x1: usize, y1: usize) {
+        for y in y0..y1.min(self.h) {
+            for x in x0..x1.min(self.w) {
+                let i = (y * self.w + x) * 3;
+                self.px[i..i + 3].iter_mut().for_each(|v| *v /= 3);
+            }
+        }
+    }
+
+    fn number(&mut self, n: u32, x: usize, y: usize, s: usize, c: [u8; 3]) {
+        let text = n.to_string();
+        let pad = s;
+        self.darken(x, y, x + text.len() * 4 * s - s + 2 * pad, y + 5 * s + 2 * pad);
+        for (k, ch) in text.bytes().enumerate() {
+            let bits = DIGITS[usize::from(ch - b'0')];
+            for bit in 0..15 {
+                if bits >> (14 - bit) & 1 == 1 {
+                    let (gx, gy) = (x + pad + (k * 4 + bit % 3) * s, y + pad + bit / 3 * s);
+                    for yy in gy..(gy + s).min(self.h) {
+                        for xx in gx..(gx + s).min(self.w) {
+                            let i = (yy * self.w + xx) * 3;
+                            self.px[i..i + 3].copy_from_slice(&c);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn score_colour(score: f64) -> [u8; 3] {
+    let t = score / 100.0;
+    [(255.0 * (2.0 - 2.0 * t).min(1.0)) as u8, (255.0 * (2.0 * t).min(1.0)) as u8, 60]
+}
+
+/// Overlay only: keeps the previously drawn target unless the new one is clearly closer, so a
+/// subject sitting on a tie (e.g. the centre line) does not make the spiral flicker.
+fn hold<'a>(prev: Option<&'a Target>, new: &'a Target, x: f64, y: f64) -> &'a Target {
+    const HOLD: f64 = 0.02;
+    match prev {
+        Some(p) if (p.x - x).hypot(p.y - y) < (new.x - x).hypot(new.y - y) + HOLD => p,
+        _ => new,
+    }
+}
+
+/// `shown` = (spiral eye, best target) to draw, after `hold`.
+fn draw(c: &mut Canvas, a: Option<(&Analysis, (&Target, &Target))>, spirals: &[Vec<(f64, f64)>]) {
+    let h = c.h as f64;
+    let r = (h / 500.0).max(1.0);
+    for g in grid() {
+        c.poly(&[(g, 0.0), (g, 1.0)], r, GOLD);
+        c.poly(&[(0.0, g), (1.0, g)], r, GOLD);
+    }
+    let Some((a, (eye_t, best))) = a else { return };
+    c.poly(&spirals[eye_t.corner], r, WHITE);
+    let col = score_colour(a.score);
+    c.poly(&[(a.x, a.y), (best.x, best.y)], r, col);
+    let ring: Vec<(f64, f64)> = (0..=48)
+        .map(|i| {
+            let t = i as f64 / 48.0 * std::f64::consts::TAU;
+            (a.x + t.cos() * h / 30.0 / c.w as f64, a.y + t.sin() / 30.0)
+        })
+        .collect();
+    c.poly(&ring, r * 1.5, CYAN);
+    c.dot(best.x * c.w as f64, best.y * h, h / 90.0 + r, BLACK);
+    c.dot(best.x * c.w as f64, best.y * h, h / 90.0, col);
+    let s = (c.h / 120).max(2);
+    c.number(a.score.round() as u32, c.h / 40, c.h / 40, s, col);
+}
+
+struct Video {
+    w: usize,
+    h: usize,
+    fps: String,
+    fps_f: f64,
+}
+
+fn probe(path: &str) -> Result<Video, String> {
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0", "-show_entries"])
+        .args(["stream=width,height,r_frame_rate:stream_side_data=rotation", "-of", "default=nw=1", path])
+        .output()
+        .map_err(|e| format!("ffprobe: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).map(str::trim);
+    let num = |k: &str| get(k).and_then(|v| v.parse::<usize>().ok()).filter(|&v| v > 0);
+    let (Some(w), Some(h), Some(fps)) = (num("width"), num("height"), get("r_frame_rate")) else {
+        return Err(format!("{path}: no video stream ({})", String::from_utf8_lossy(&out.stderr).trim()));
+    };
+    let fps_f = match fps.split_once('/') {
+        Some((n, d)) => n.parse::<f64>().unwrap_or(0.0) / d.parse::<f64>().unwrap_or(0.0),
+        None => fps.parse().unwrap_or(0.0),
+    };
+    if !fps_f.is_finite() || fps_f <= 0.0 {
+        return Err(format!("{path}: unknown frame rate {fps}"));
+    }
+    // ffmpeg auto-rotates phone video, so a 90-degree rotation swaps the decoded size.
+    let turned = get("rotation").and_then(|r| r.parse::<i32>().ok()).is_some_and(|r| r.rem_euclid(180) == 90);
+    let (w, h) = if turned { (h, w) } else { (w, h) };
+    Ok(Video { w, h, fps: fps.to_string(), fps_f })
+}
+
+fn is_image(path: &str) -> bool {
+    let ext = Path::new(path).extension().map(|e| e.to_string_lossy().to_lowercase());
+    matches!(ext.as_deref(), Some("png" | "jpg" | "jpeg" | "webp" | "bmp" | "tif" | "tiff"))
+}
+
+fn same_file(a: &str, b: &str) -> bool {
+    matches!((Path::new(a).canonicalize(), Path::new(b).canonicalize()), (Ok(x), Ok(y)) if x == y)
+}
+
+fn run() -> Result<(), String> {
+    let mut args = std::env::args().skip(1);
+    let (mut input, mut csv_path, mut show) = (None, None, None);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--csv" => csv_path = Some(args.next().ok_or("--csv needs a path")?),
+            "--show" => show = Some(args.next().ok_or("--show needs a path")?),
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return Ok(());
+            }
+            s if s.starts_with('-') || input.is_some() => return Err(format!("unexpected argument {s}\n{USAGE}")),
+            _ => input = Some(a),
+        }
+    }
+    let input = input.ok_or(USAGE)?;
+    let csv_path = csv_path.unwrap_or_else(|| {
+        let stem = Path::new(&input).file_stem().map_or("video".into(), |s| s.to_string_lossy());
+        format!("{stem}.golden.csv")
+    });
+    for out in std::iter::once(&csv_path).chain(&show) {
+        if same_file(out, &input) {
+            return Err(format!("refusing to overwrite the input video with {out}"));
+        }
+    }
+    let v = probe(&input)?;
+    let (aw, ah) = (AW.min(v.w), ((AW.min(v.w) * v.h + v.w / 2) / v.w).clamp(1, v.h));
+
+    let mut dec = Command::new("ffmpeg")
+        .args(["-v", "error", "-nostdin", "-i", &input, "-map", "0:v:0"])
+        // scale = guard: the pipe must carry exactly w*h*3 bytes per frame
+        .args(["-vf", &format!("scale={}:{}", v.w, v.h), "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("ffmpeg: {e}"))?;
+    let mut enc = match &show {
+        None => None,
+        Some(out) => {
+            let mut c = Command::new("ffmpeg");
+            c.args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24"])
+                .args(["-s", &format!("{}x{}", v.w, v.h), "-framerate", &v.fps, "-i", "pipe:0"]);
+            if is_image(out) {
+                // still image: ffmpeg picks the codec from the extension; -update keeps the last frame
+                c.args(["-update", "1", out]);
+            } else {
+                c.args(["-i", &input, "-map", "0:v", "-map", "1:a?", "-c:a", "copy", "-c:v", "libx264"])
+                    // shortcut: always tagged BT.709 (HD); upgrade if SD/HDR sources show a colour shift
+                    .args(["-preset", "medium", "-crf", "18", "-vf", "scale=out_color_matrix=bt709,format=yuv420p"])
+                    .args(["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", out]);
+            }
+            Some(c.stdin(Stdio::piped()).spawn().map_err(|e| format!("ffmpeg: {e}"))?)
+        }
+    };
+
+    let mut src = dec.stdout.take().expect("piped");
+    let mut csv = BufWriter::new(File::create(&csv_path).map_err(|e| format!("{csv_path}: {e}"))?);
+    let csv_err = |e: std::io::Error| format!("{csv_path}: {e}");
+    writeln!(csv, "frame,time_s,subject_x,subject_y,grid_point,grid_dist,spiral_eye,spiral_dist,match,score")
+        .map_err(csv_err)?;
+    let (ts, spirals) = (targets(), (0..4).map(spiral).collect::<Vec<_>>());
+    let mut buf = vec![0u8; v.w * v.h * 3];
+    let (mut n, mut found, mut total, mut good) = (0usize, 0usize, 0.0, 0usize);
+    let mut held: Option<(&Target, &Target)> = None;
+    loop {
+        match src.read_exact(&mut buf) {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::UnexpectedEof => break,
+            Err(e) => return Err(format!("decoder: {e}")),
+        }
+        let a = subject(&lab_grid(&buf, v.w, v.h, aw, ah), aw, ah).map(|(x, y)| analyse(&ts, x, y));
+        let t = n as f64 / v.fps_f; // CFR: frame index / fps
+        match &a {
+            Some(a) => {
+                let (g, s, b) = (a.grid.0, a.spiral.0, a.best());
+                writeln!(
+                    csv,
+                    "{n},{t:.4},{:.4},{:.4},{},{:.4},{},{:.4},{},{:.0}",
+                    a.x, a.y, CORNERS[g.corner], a.grid.1, CORNERS[s.corner], a.spiral.1, b.kind, a.score
+                )
+                .map_err(csv_err)?;
+                found += 1;
+                total += a.score;
+                good += usize::from(a.score >= 70.0);
+            }
+            None => writeln!(csv, "{n},{t:.4},,,,,,,,").map_err(csv_err)?,
+        }
+        if let Some(e) = enc.as_mut() {
+            if let Some(a) = &a {
+                let (s, b) = (held.map(|h| h.0), held.map(|h| h.1));
+                held = Some((hold(s, a.spiral.0, a.x, a.y), hold(b, a.best(), a.x, a.y)));
+            }
+            draw(&mut Canvas { px: &mut buf, w: v.w, h: v.h }, a.as_ref().zip(held), &spirals);
+            let stdin = e.stdin.as_mut().expect("piped");
+            stdin.write_all(&buf).map_err(|e| format!("encoder: {e}"))?;
+        }
+        n += 1;
+        if n % 600 == 0 {
+            eprint!("\r{n} frames");
+        }
+    }
+    csv.flush().map_err(csv_err)?;
+    if !dec.wait().map_err(|e| e.to_string())?.success() {
+        return Err("ffmpeg could not decode the whole video".into());
+    }
+    if let Some(mut e) = enc {
+        drop(e.stdin.take());
+        if !e.wait().map_err(|e| e.to_string())?.success() {
+            return Err("ffmpeg could not write the overlay video".into());
+        }
+    }
+    let mean = if found > 0 { total / found as f64 } else { 0.0 };
+    let pct = if n > 0 { 100.0 * good as f64 / n as f64 } else { 0.0 };
+    eprintln!("\r{n} frames, {found} with a subject, mean score {mean:.1}, {pct:.0}% of frames >= 70");
+    eprintln!("csv: {csv_path}");
+    if let Some(out) = show {
+        eprintln!("video: {out}");
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("ratio-golden: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(a: (f64, f64), b: (f64, f64)) -> bool {
+        (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3
+    }
+
+    #[test]
+    fn spiral_runs_through_the_golden_rectangle_corners_into_its_eye() {
+        let s = spiral(3); // eye bottom-right
+        assert!(close(s[0], (0.0, 1.0)), "{:?}", s[0]);
+        assert!(close(s[100], (1.0 / PHI, 0.0)), "{:?}", s[100]);
+        assert!(close(s[200], (1.0, 1.0 / PHI)), "{:?}", s[200]);
+        let end = *s.last().unwrap();
+        assert!((end.0 - eye()).hypot(end.1 - eye()) < 0.005, "{end:?}");
+        assert!(close(spiral(0)[0], (1.0, 0.0)), "top-left eye starts top-right");
+    }
+
+    #[test]
+    fn score_is_100_on_a_phi_point_and_low_in_the_centre() {
+        let ts = targets();
+        let [lo, hi] = grid();
+        let a = analyse(&ts, lo, hi);
+        assert_eq!((CORNERS[a.grid.0.corner], a.best().kind, a.score.round()), ("bottom-left", "grid", 100.0));
+        let a = analyse(&ts, 1.0 - eye(), 1.0 - eye());
+        assert_eq!((CORNERS[a.spiral.0.corner], a.best().kind, a.score.round()), ("top-left", "spiral", 100.0));
+        assert_eq!(analyse(&ts, 0.5, 0.5).score.round(), 29.0);
+        assert_eq!(analyse(&ts, 0.0, 0.0).score, 0.0);
+    }
+
+    #[test]
+    fn subject_finds_a_red_box_and_none_on_a_flat_frame() {
+        let (w, h) = (320, 180);
+        let mut rgb = vec![70u8; w * h * 3];
+        let (cx, cy) = ((0.618 * w as f64) as usize, (0.382 * h as f64) as usize);
+        for y in cy - 8..cy + 8 {
+            for x in cx - 8..cx + 8 {
+                rgb[(y * w + x) * 3..(y * w + x) * 3 + 3].copy_from_slice(&[220, 30, 30]);
+            }
+        }
+        let (aw, ah) = (160, 90);
+        let (x, y) = subject(&lab_grid(&rgb, w, h, aw, ah), aw, ah).unwrap();
+        assert!((x - 0.618).abs() < 0.01 && (y - 0.382).abs() < 0.01, "{x} {y}");
+        assert!(subject(&lab_grid(&vec![70u8; w * h * 3], w, h, aw, ah), aw, ah).is_none());
+    }
+
+    #[test]
+    fn hold_keeps_the_drawn_target_on_a_tie_and_switches_on_a_clear_win() {
+        let ts = targets();
+        let eye = |c: usize| ts.iter().find(|t| t.kind == "spiral" && t.corner == c).unwrap();
+        let (bl, br) = (eye(2), eye(3));
+        assert!(std::ptr::eq(hold(Some(br), bl, 0.495, 0.7), br), "tie: keep bottom-right");
+        assert!(std::ptr::eq(hold(Some(br), bl, 0.4, 0.7), bl), "clearly left: switch");
+        assert!(std::ptr::eq(hold(None, bl, 0.5, 0.7), bl));
+    }
+
+    #[test]
+    fn lab_white_and_black() {
+        let w = lab(255.0, 255.0, 255.0);
+        assert!((w[0] - 100.0).abs() < 0.1 && w[1].abs() < 0.1 && w[2].abs() < 0.1, "{w:?}");
+        assert!(lab(0.0, 0.0, 0.0)[0].abs() < 1e-9);
+    }
+}

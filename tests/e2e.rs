@@ -1,0 +1,104 @@
+//! End to end: a synthetic video through ffmpeg -> ratio-golden -> CSV + overlay video.
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const BIN: &str = env!("CARGO_BIN_EXE_ratio-golden");
+
+fn ffmpeg(args: &[&str]) {
+    let ok = Command::new("ffmpeg").args(["-v", "error", "-y"]).args(args).status().unwrap().success();
+    assert!(ok, "ffmpeg {args:?}");
+}
+
+/// Per-test temp dir (tests run in parallel); removed when the test passes.
+fn tmp(test: &str, name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("ratio-golden-e2e-{}-{test}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    d.join(name)
+}
+
+fn s(p: &Path) -> &str {
+    p.to_str().unwrap()
+}
+
+/// 50 frames 640x360 @25 + audio: red box on the top-left phi point (244,137) for 1 s, then centred.
+fn source(t: &str) -> PathBuf {
+    let src = tmp(t, "src.mp4");
+    ffmpeg(&[
+        "-f", "lavfi", "-i", "color=c=0x404040:s=640x360:r=25:d=2", "-f", "lavfi", "-i", "sine=d=2",
+        "-vf", "drawbox=x=228:y=121:w=32:h=32:c=red:t=fill:enable='lt(t,1)',drawbox=x=304:y=164:w=32:h=32:c=red:t=fill:enable='gte(t,1)'",
+        "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", "-c:a", "aac", s(&src),
+    ]);
+    src
+}
+
+#[test]
+fn hidden_and_visible_modes() {
+    let t = "modes";
+    let src = source(t);
+    let (a, b, out) = (tmp(t, "hidden.csv"), tmp(t, "visible.csv"), tmp(t, "overlay.mp4"));
+    assert!(Command::new(BIN).args([s(&src), "--csv", s(&a)]).status().unwrap().success());
+    assert!(Command::new(BIN).args([s(&src), "--csv", s(&b), "--show", s(&out)]).status().unwrap().success());
+
+    // Both modes compute the same thing.
+    let csv = std::fs::read_to_string(&a).unwrap();
+    assert_eq!(csv, std::fs::read_to_string(&b).unwrap());
+    let rows: Vec<Vec<&str>> = csv.lines().skip(1).map(|l| l.split(',').collect()).collect();
+    assert_eq!(rows.len(), 50);
+    for r in &rows[..25] {
+        assert_eq!((r[4], r[8]), ("top-left", "grid"), "{r:?}");
+        assert!(r[9].parse::<f64>().unwrap() >= 90.0, "{r:?}");
+    }
+    for r in &rows[25..] {
+        assert!((r[9].parse::<f64>().unwrap() - 29.0).abs() <= 5.0, "centre should score ~29: {r:?}");
+    }
+
+    // Overlay video: same size and frame count, audio kept.
+    let probe = Command::new("ffprobe")
+        .args(["-v", "error", "-count_frames", "-show_entries", "stream=codec_type,width,height,nb_read_frames"])
+        .args(["-of", "csv=p=0", s(&out)])
+        .output()
+        .unwrap();
+    let info = String::from_utf8(probe.stdout).unwrap();
+    assert!(info.contains("video,640,360,50"), "{info}");
+    assert!(info.contains("audio"), "{info}");
+
+    // Frame 30: gold phi line at x = 0.618 * 640 where the source is plain grey.
+    let rgb = tmp(t, "frame30.rgb");
+    ffmpeg(&["-i", s(&out), "-vf", "select=eq(n\\,30)", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", s(&rgb)]);
+    let px = std::fs::read(&rgb).unwrap();
+    let at = |x: usize, y: usize| &px[(y * 640 + x) * 3..(y * 640 + x) * 3 + 3];
+    let (line, grey) = (at(395, 330), at(470, 330));
+    assert!(line[0] > 200 && line[1] > 140 && line[2] < 120, "phi line not gold: {line:?}");
+    assert!(grey.iter().all(|&c| (50..80).contains(&c)), "background touched: {grey:?}");
+    std::fs::remove_dir_all(src.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn still_image_in_and_out() {
+    let t = "image";
+    let (src, csv, out) = (tmp(t, "box.png"), tmp(t, "box.csv"), tmp(t, "box.golden.png"));
+    ffmpeg(&["-f", "lavfi", "-i", "color=c=0x404040:s=640x360", "-vf", "drawbox=x=228:y=121:w=32:h=32:c=red:t=fill", "-frames:v", "1", s(&src)]);
+    assert!(Command::new(BIN).args([s(&src), "--csv", s(&csv), "--show", s(&out)]).status().unwrap().success());
+    let rows = std::fs::read_to_string(&csv).unwrap();
+    let r: Vec<&str> = rows.lines().nth(1).unwrap().split(',').collect();
+    assert_eq!((rows.lines().count(), r[4], r[8]), (2, "top-left", "grid"), "{rows}");
+    // A real PNG of the same size, not an H.264 stream with a .png name.
+    let probe = Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "stream=codec_name,width,height", "-of", "csv=p=0", s(&out)])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8(probe.stdout).unwrap().trim(), "png,640,360");
+    std::fs::remove_dir_all(src.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn refuses_to_overwrite_the_input() {
+    let t = "refuse";
+    let src = tmp(t, "keep.mp4");
+    ffmpeg(&["-f", "lavfi", "-i", "color=c=gray:s=64x36:r=5:d=1", s(&src)]);
+    let before = std::fs::read(&src).unwrap();
+    let st = Command::new(BIN).args([s(&src), "--csv", s(&tmp(t, "k.csv")), "--show", s(&src)]).status().unwrap();
+    assert!(!st.success());
+    assert_eq!(before, std::fs::read(&src).unwrap());
+    std::fs::remove_dir_all(src.parent().unwrap()).unwrap();
+}
