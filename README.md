@@ -10,10 +10,14 @@ ratio-golden VIDEO --show OUT.mp4          # visible: CSV + video with the overl
 ratio-golden IMAGE --show OUT.png          # an image in, the overlay as an image out (png/jpg/webp/bmp/tiff)
 ```
 
-## What's new in 0.1.0
+## What's new in 0.2.0
 
-First release: per-frame scoring for video and images, the overlay as a video or an image, and the
-`ratio-golden` skill for Claude Code (videos, images, PDFs, office documents).
+- New overlay look: anti-aliased, see-through phi hairlines and spiral with a soft shadow, a thin subject ring, a
+  glowing dot on the nearest golden point, coral → amber → mint score colours and the score in a rounded pill.
+  Scores and CSV are unchanged.
+- Skill: the LibreOffice conversion is time-limited, and a missing LibreOffice part is named instead of failing silently.
+
+Full history in [CHANGELOG.md](CHANGELOG.md).
 
 ## Install
 
