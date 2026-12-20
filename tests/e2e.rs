@@ -62,13 +62,13 @@ fn hidden_and_visible_modes() {
     assert!(info.contains("video,640,360,50"), "{info}");
     assert!(info.contains("audio"), "{info}");
 
-    // Frame 30: gold phi line at x = 0.618 * 640 where the source is plain grey.
+    // Frame 30: light phi hairline at x = 0.618 * 640 where the source is plain grey.
     let rgb = tmp(t, "frame30.rgb");
     ffmpeg(&["-i", s(&out), "-vf", "select=eq(n\\,30)", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", s(&rgb)]);
     let px = std::fs::read(&rgb).unwrap();
     let at = |x: usize, y: usize| &px[(y * 640 + x) * 3..(y * 640 + x) * 3 + 3];
     let (line, grey) = (at(395, 330), at(470, 330));
-    assert!(line[0] > 200 && line[1] > 140 && line[2] < 120, "phi line not gold: {line:?}");
+    assert!(line.iter().all(|&c| c > 110), "phi line not drawn: {line:?}");
     assert!(grey.iter().all(|&c| (50..80).contains(&c)), "background touched: {grey:?}");
     std::fs::remove_dir_all(src.parent().unwrap()).unwrap();
 }

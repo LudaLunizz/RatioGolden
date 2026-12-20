@@ -160,73 +160,104 @@ fn analyse(ts: &[Target], x: f64, y: f64) -> Analysis<'_> {
 
 struct Canvas<'a> {
     px: &'a mut [u8],
+    /// Coverage per pixel for the shape being built; `paint` blends it in once, so overlapping
+    /// segments of one stroke never stack their alpha.
+    mask: &'a mut [f32],
     w: usize,
     h: usize,
+    dirty: Option<[usize; 4]>,
 }
 
 const BLACK: [u8; 3] = [0, 0, 0];
-const GOLD: [u8; 3] = [255, 190, 40];
 const WHITE: [u8; 3] = [255, 255, 255];
-const CYAN: [u8; 3] = [0, 230, 255];
-/// 3x5 digits, row-major, MSB first.
-const DIGITS: [u16; 10] = [
-    0b111_101_101_101_111, 0b010_110_010_010_111, 0b111_001_111_100_111, 0b111_001_111_001_111,
-    0b101_101_111_001_001, 0b111_100_111_001_111, 0b111_100_111_101_111, 0b111_001_001_001_001,
-    0b111_101_111_101_111, 0b111_101_111_001_111,
-];
+/// Digit width as a share of its height.
+const DIGIT_W: f64 = 0.56;
 
-impl Canvas<'_> {
-    fn dot(&mut self, x: f64, y: f64, r: f64, c: [u8; 3]) {
-        let (x0, x1) = ((x - r).floor().max(0.0) as usize, ((x + r).ceil() as usize).min(self.w));
-        let (y0, y1) = ((y - r).floor().max(0.0) as usize, ((y + r).ceil() as usize).min(self.h));
-        for yy in y0..y1 {
-            for xx in x0..x1 {
-                if (xx as f64 + 0.5 - x).powi(2) + (yy as f64 + 0.5 - y).powi(2) <= r * r {
-                    let i = (yy * self.w + xx) * 3;
-                    self.px[i..i + 3].copy_from_slice(&c);
-                }
+/// Stroke digits in a unit box (x stretched by DIGIT_W), drawn with round joins.
+fn digit(d: u8) -> Vec<Vec<(f64, f64)>> {
+    let (tl, tr, ml, mr, bl, br) = ((0.0, 0.0), (1.0, 0.0), (0.0, 0.5), (1.0, 0.5), (0.0, 1.0), (1.0, 1.0));
+    match d {
+        0 => vec![vec![tl, tr, br, bl, tl]],
+        1 => vec![vec![(0.15, 0.2), (0.6, 0.0), (0.6, 1.0)]],
+        2 => vec![vec![tl, tr, mr, ml, bl, br]],
+        3 => vec![vec![tl, tr, br, bl], vec![(0.25, 0.5), mr]],
+        4 => vec![vec![tl, ml, mr], vec![tr, br]],
+        5 => vec![vec![tr, tl, ml, mr, br, bl]],
+        6 => vec![vec![tr, tl, bl, br, mr, ml]],
+        7 => vec![vec![tl, tr, (0.35, 1.0)]],
+        8 => vec![vec![tl, tr, br, bl, tl], vec![ml, mr]],
+        _ => vec![vec![mr, ml, tl, tr, br, bl]],
+    }
+}
+
+impl<'a> Canvas<'a> {
+    fn new(px: &'a mut [u8], mask: &'a mut [f32], w: usize, h: usize) -> Self {
+        Canvas { px, mask, w, h, dirty: None }
+    }
+
+    /// Adds a shape by its signed distance `sd` (pixels, < 0 inside) within box `b`.
+    /// `feather` 1 = anti-aliased edge; larger = soft glow/shadow.
+    fn cover(&mut self, b: [f64; 4], feather: f64, sd: impl Fn(f64, f64) -> f64) {
+        let lo = |v: f64| (v - feather).floor().max(0.0) as usize;
+        let hi = |v: f64, m: usize| ((v + feather).ceil().max(0.0) as usize).min(m);
+        let (x0, y0, x1, y1) = (lo(b[0]), lo(b[1]), hi(b[2], self.w), hi(b[3], self.h));
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let c = (0.5 - sd(x as f64 + 0.5, y as f64 + 0.5) / feather).clamp(0.0, 1.0) as f32;
+                let m = &mut self.mask[y * self.w + x];
+                *m = m.max(c);
             }
+        }
+        let d = self.dirty.get_or_insert([x0, y0, x1, y1]);
+        *d = [d[0].min(x0), d[1].min(y0), d[2].max(x1), d[3].max(y1)];
+    }
+
+    /// Polyline in pixels, round caps and joins.
+    fn stroke(&mut self, pts: &[(f64, f64)], r: f64, feather: f64) {
+        for s in pts.windows(2) {
+            let ((ax, ay), (bx, by)) = (s[0], s[1]);
+            let (dx, dy) = (bx - ax, by - ay);
+            let len2 = (dx * dx + dy * dy).max(1e-12);
+            let b = [ax.min(bx) - r, ay.min(by) - r, ax.max(bx) + r, ay.max(by) + r];
+            self.cover(b, feather, |x, y| {
+                let t = (((x - ax) * dx + (y - ay) * dy) / len2).clamp(0.0, 1.0);
+                (x - ax - t * dx).hypot(y - ay - t * dy) - r
+            });
         }
     }
 
-    /// Polyline in normalized coordinates, with a dark outline so it reads on any background.
-    fn poly(&mut self, pts: &[(f64, f64)], r: f64, c: [u8; 3]) {
-        let (w, h) = (self.w as f64, self.h as f64);
-        for (rad, col) in [(r + (r * 0.6).max(1.0), BLACK), (r, c)] {
-            for seg in pts.windows(2) {
-                let (ax, ay, bx, by) = (seg[0].0 * w, seg[0].1 * h, seg[1].0 * w, seg[1].1 * h);
-                let steps = ((bx - ax).hypot(by - ay) / (rad * 0.5).max(0.5)).ceil().max(1.0) as usize;
-                for i in 0..=steps {
-                    let t = i as f64 / steps as f64;
-                    self.dot(ax + (bx - ax) * t, ay + (by - ay) * t, rad, col);
-                }
-            }
-        }
+    fn disc(&mut self, x: f64, y: f64, r: f64, feather: f64) {
+        self.cover([x - r, y - r, x + r, y + r], feather, |px, py| (px - x).hypot(py - y) - r);
     }
 
-    fn darken(&mut self, x0: usize, y0: usize, x1: usize, y1: usize) {
-        for y in y0..y1.min(self.h) {
-            for x in x0..x1.min(self.w) {
-                let i = (y * self.w + x) * 3;
-                self.px[i..i + 3].iter_mut().for_each(|v| *v /= 3);
-            }
-        }
+    fn ring(&mut self, x: f64, y: f64, r: f64, width: f64) {
+        let o = r + width;
+        self.cover([x - o, y - o, x + o, y + o], 1.0, |px, py| ((px - x).hypot(py - y) - r).abs() - width / 2.0);
     }
 
-    fn number(&mut self, n: u32, x: usize, y: usize, s: usize, c: [u8; 3]) {
-        let text = n.to_string();
-        let pad = s;
-        self.darken(x, y, x + text.len() * 4 * s - s + 2 * pad, y + 5 * s + 2 * pad);
-        for (k, ch) in text.bytes().enumerate() {
-            let bits = DIGITS[usize::from(ch - b'0')];
-            for bit in 0..15 {
-                if bits >> (14 - bit) & 1 == 1 {
-                    let (gx, gy) = (x + pad + (k * 4 + bit % 3) * s, y + pad + bit / 3 * s);
-                    for yy in gy..(gy + s).min(self.h) {
-                        for xx in gx..(gx + s).min(self.w) {
-                            let i = (yy * self.w + xx) * 3;
-                            self.px[i..i + 3].copy_from_slice(&c);
-                        }
+    fn pill(&mut self, b: [f64; 4]) {
+        let rad = (b[3] - b[1]) / 2.0;
+        let (cx, cy, hx, hy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0, (b[2] - b[0]) / 2.0 - rad, 0.0);
+        self.cover(b, 1.0, |x, y| {
+            let (qx, qy) = ((x - cx).abs() - hx, (y - cy).abs() - hy);
+            qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - rad
+        });
+    }
+
+    /// Blends colour `c` at `alpha` through the mask, then clears it.
+    fn paint(&mut self, c: [u8; 3], alpha: f32) {
+        let Some([x0, y0, x1, y1]) = self.dirty.take() else { return };
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let k = y * self.w + x;
+                let m = std::mem::take(&mut self.mask[k]);
+                if m > 0.0 {
+                    let a = m * alpha;
+                    for (p, &v) in self.px[k * 3..k * 3 + 3].iter_mut().zip(&c) {
+                        *p = (f32::from(*p) + (f32::from(v) - f32::from(*p)) * a).round() as u8;
                     }
                 }
             }
@@ -234,9 +265,12 @@ impl Canvas<'_> {
     }
 }
 
+/// Coral (0) -> amber (50) -> mint (100).
 fn score_colour(score: f64) -> [u8; 3] {
-    let t = score / 100.0;
-    [(255.0 * (2.0 - 2.0 * t).min(1.0)) as u8, (255.0 * (2.0 * t).min(1.0)) as u8, 60]
+    let (lo, mid, hi) = ([255.0, 92.0, 95.0], [255.0, 184.0, 72.0], [61.0, 220.0, 151.0]);
+    let t = (score / 50.0).clamp(0.0, 2.0);
+    let (a, b, t) = if t <= 1.0 { (lo, mid, t) } else { (mid, hi, t - 1.0) };
+    [0, 1, 2].map(|i| (a[i] + (b[i] - a[i]) * t).round() as u8)
 }
 
 /// Overlay only: keeps the previously drawn target unless the new one is clearly closer, so a
@@ -251,27 +285,65 @@ fn hold<'a>(prev: Option<&'a Target>, new: &'a Target, x: f64, y: f64) -> &'a Ta
 
 /// `shown` = (spiral eye, best target) to draw, after `hold`.
 fn draw(c: &mut Canvas, a: Option<(&Analysis, (&Target, &Target))>, spirals: &[Vec<(f64, f64)>]) {
-    let h = c.h as f64;
-    let r = (h / 500.0).max(1.0);
-    for g in grid() {
-        c.poly(&[(g, 0.0), (g, 1.0)], r, GOLD);
-        c.poly(&[(0.0, g), (1.0, g)], r, GOLD);
+    let (w, h) = (c.w as f64, c.h as f64);
+    let u = (h / 1080.0).max(0.4); // 1 at 1080p
+    let px = |p: &[(f64, f64)]| p.iter().map(|&(x, y)| (x * w, y * h)).collect::<Vec<_>>();
+    let lines: Vec<_> = grid().iter().flat_map(|&g| [px(&[(g, 0.0), (g, 1.0)]), px(&[(0.0, g), (1.0, g)])]).collect();
+    // Grid: soft shadow, then a see-through hairline.
+    for l in &lines {
+        c.stroke(l, u, 6.0 * u);
     }
+    c.paint(BLACK, 0.22);
+    for l in &lines {
+        c.stroke(l, (0.9 * u).max(0.6), 1.0);
+    }
+    c.paint(WHITE, 0.5);
     let Some((a, (eye_t, best))) = a else { return };
-    c.poly(&spirals[eye_t.corner], r, WHITE);
+    let sp = px(&spirals[eye_t.corner]);
+    c.stroke(&sp, 1.5 * u, 8.0 * u);
+    c.paint(BLACK, 0.3);
+    c.stroke(&sp, (1.4 * u).max(0.7), 1.0);
+    c.paint(WHITE, 0.85);
+
     let col = score_colour(a.score);
-    c.poly(&[(a.x, a.y), (best.x, best.y)], r, col);
-    let ring: Vec<(f64, f64)> = (0..=48)
-        .map(|i| {
-            let t = i as f64 / 48.0 * std::f64::consts::TAU;
-            (a.x + t.cos() * h / 30.0 / c.w as f64, a.y + t.sin() / 30.0)
-        })
-        .collect();
-    c.poly(&ring, r * 1.5, CYAN);
-    c.dot(best.x * c.w as f64, best.y * h, h / 90.0 + r, BLACK);
-    c.dot(best.x * c.w as f64, best.y * h, h / 90.0, col);
-    let s = (c.h / 120).max(2);
-    c.number(a.score.round() as u32, c.h / 40, c.h / 40, s, col);
+    let (sx, sy, tx, ty) = (a.x * w, a.y * h, best.x * w, best.y * h);
+    c.stroke(&[(sx, sy), (tx, ty)], (1.3 * u).max(0.7), 1.0);
+    c.paint(col, 0.9);
+    // Target: glow, white rim, colour core.
+    c.disc(tx, ty, 14.0 * u, 18.0 * u);
+    c.paint(col, 0.45);
+    c.disc(tx, ty, 8.0 * u + 1.0, 1.0);
+    c.paint(WHITE, 0.95);
+    c.disc(tx, ty, 6.0 * u + 0.5, 1.0);
+    c.paint(col, 1.0);
+    // Subject: frosted disc, thin ring, centre dot.
+    let r = h / 30.0;
+    c.disc(sx, sy, r, 1.0);
+    c.paint(WHITE, 0.14);
+    c.ring(sx, sy, r, (2.0 * u).max(1.0));
+    c.paint(WHITE, 0.95);
+    c.disc(sx, sy, 3.0 * u + 0.5, 1.0);
+    c.paint(WHITE, 0.95);
+
+    // Score pill: colour dot + number.
+    let text = (a.score.round() as u32).to_string();
+    let s = (h / 26.0).max(8.0);
+    let (pad, dot, adv) = (s * 0.55, s * 0.3, s * (DIGIT_W + 0.3));
+    let m = h / 36.0;
+    let tx0 = m + pad + 2.0 * dot + pad * 0.7;
+    let b = [m, m, tx0 + text.len() as f64 * adv - s * 0.3 + pad * 1.1, m + s + 2.0 * pad];
+    c.pill(b);
+    c.paint(BLACK, 0.55);
+    c.disc(m + pad + dot, m + pad + s / 2.0, dot, 1.0);
+    c.paint(col, 1.0);
+    for (k, ch) in text.bytes().enumerate() {
+        let x = tx0 + k as f64 * adv;
+        for p in digit(ch - b'0') {
+            let pts: Vec<_> = p.iter().map(|&(dx, dy)| (x + dx * DIGIT_W * s, m + pad + dy * s)).collect();
+            c.stroke(&pts, s * 0.08, 1.0);
+        }
+    }
+    c.paint(WHITE, 1.0);
 }
 
 struct Video {
@@ -376,6 +448,7 @@ fn run() -> Result<(), String> {
         .map_err(csv_err)?;
     let (ts, spirals) = (targets(), (0..4).map(spiral).collect::<Vec<_>>());
     let mut buf = vec![0u8; v.w * v.h * 3];
+    let mut mask = vec![0f32; v.w * v.h];
     let (mut n, mut found, mut total, mut good) = (0usize, 0usize, 0.0, 0usize);
     let mut held: Option<(&Target, &Target)> = None;
     loop {
@@ -406,7 +479,7 @@ fn run() -> Result<(), String> {
                 let (s, b) = (held.map(|h| h.0), held.map(|h| h.1));
                 held = Some((hold(s, a.spiral.0, a.x, a.y), hold(b, a.best(), a.x, a.y)));
             }
-            draw(&mut Canvas { px: &mut buf, w: v.w, h: v.h }, a.as_ref().zip(held), &spirals);
+            draw(&mut Canvas::new(&mut buf, &mut mask, v.w, v.h), a.as_ref().zip(held), &spirals);
             let stdin = e.stdin.as_mut().expect("piped");
             stdin.write_all(&buf).map_err(|e| format!("encoder: {e}"))?;
         }
