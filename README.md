@@ -73,3 +73,5 @@ Speed on 1080p60 game footage: ~113 fps hidden, ~63 fps with the old pixel overl
 GPL-3.0-only, see [LICENSE](LICENSE).
 
 Copyright © 2026 LudaLunizz.
+
+Contact: hello@ludalunizz.com.
