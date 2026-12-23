@@ -3,6 +3,8 @@
 Scores the golden-ratio composition of every frame of a video, an image, or (through the Claude Code skill) every
 page of a PDF or office document. Rust, std only; needs `ffmpeg` + `ffprobe`.
 
+<picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/LudaLunizz/RatioGolden/main/assets/demo-dark.gif"><source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/LudaLunizz/RatioGolden/main/assets/demo-light.gif"><img src="https://raw.githubusercontent.com/LudaLunizz/RatioGolden/main/assets/demo-dark.gif" width="640" alt="Ratio Golden overlay: phi grid, golden spiral and live score on gameplay footage"></picture>
+
 ```
 ratio-golden VIDEO                         # hidden: CSV only (./<name>.golden.csv)
 ratio-golden VIDEO --csv OUT.csv           # hidden, own CSV path
