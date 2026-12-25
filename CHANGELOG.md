@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Photos with an EXIF rotation (portrait phone JPEGs) are no longer squashed to landscape before scoring.
+- `--show` works for videos and images with an odd width or height (the last column/row is cropped for H.264), and
+  keeps the pixel aspect ratio of anamorphic video.
+- File names like `take:2.mp4` and output names starting with `-` work; a non-UTF-8 path gives an error, not a crash.
+- A hard link to the input is refused as output, `--csv` and `--show` can no longer be the same file, and a bad
+  `--csv` path no longer overwrites an existing `--show` file.
+
 ## 0.2.0 (2026-12-20)
 
 - Overlay: anti-aliased, see-through drawing (white phi hairlines and golden spiral with a soft shadow, thin subject

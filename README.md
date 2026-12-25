@@ -60,13 +60,15 @@ its last frame.
 
 `cargo test`: spiral geometry, scores, saliency on a synthetic box, flat frames, hold logic; end to end: a synthetic
 640x360 video (hidden and visible CSV byte-identical, box on the phi point → score ≥ 90, centre → ~29, overlay keeps
-size/frame count/audio, phi line pixel check), a still image in and a real PNG out, and refusing to overwrite the input.
+size/frame count/audio, phi line pixel check), a still image in and a real PNG out, an EXIF-rotated photo,
+odd sizes, wide pixels and awkward file names, and refusing outputs that would overwrite the input or each other.
 Speed on 1080p60 game footage: ~113 fps hidden, ~63 fps with the old pixel overlay (about 1.2 GB RAM); the anti-aliased overlay runs at ~45 fps on 1920x804.
 
 ## Limits
 
 - One subject point: two equally strong regions give a centre between them.
 - HUD/UI and text count as salient. Constant frame rate assumed for `time_s`. Output is tagged BT.709.
+- Transparency is ignored: black shapes on a transparent background can read as a flat frame; flatten the image first.
 
 ## License
 

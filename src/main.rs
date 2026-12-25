@@ -351,12 +351,16 @@ struct Video {
     h: usize,
     fps: String,
     fps_f: f64,
+    /// Sample (pixel) aspect ratio as ffmpeg's `setsar` takes it; not 1/1 on anamorphic video.
+    sar: String,
 }
 
 fn probe(path: &str) -> Result<Video, String> {
     let out = Command::new("ffprobe")
-        .args(["-v", "error", "-select_streams", "v:0", "-show_entries"])
-        .args(["stream=width,height,r_frame_rate:stream_side_data=rotation", "-of", "default=nw=1", path])
+        // One decoded frame too: a JPEG's EXIF rotation is only on the frame, not on the stream.
+        .args(["-v", "error", "-select_streams", "v:0", "-read_intervals", "%+#1", "-show_entries"])
+        .args(["stream=width,height,r_frame_rate,sample_aspect_ratio:stream_side_data=rotation:frame_side_data=rotation"])
+        .args(["-of", "default=nw=1", &input_url(path)])
         .output()
         .map_err(|e| format!("ffprobe: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout);
@@ -372,10 +376,22 @@ fn probe(path: &str) -> Result<Video, String> {
     if !fps_f.is_finite() || fps_f <= 0.0 {
         return Err(format!("{path}: unknown frame rate {fps}"));
     }
-    // ffmpeg auto-rotates phone video, so a 90-degree rotation swaps the decoded size.
+    // ffmpeg auto-rotates phone video and photos, so a 90-degree rotation swaps the decoded size.
     let turned = get("rotation").and_then(|r| r.parse::<i32>().ok()).is_some_and(|r| r.rem_euclid(180) == 90);
     let (w, h) = if turned { (h, w) } else { (w, h) };
-    Ok(Video { w, h, fps: fps.to_string(), fps_f })
+    let sar = get("sample_aspect_ratio").and_then(|s| s.split_once(':')).filter(|&(n, d)| n != "0" && d != "0");
+    let sar = sar.map_or("1/1".into(), |(n, d)| if turned { format!("{d}/{n}") } else { format!("{n}/{d}") });
+    Ok(Video { w, h, fps: fps.to_string(), fps_f, sar })
+}
+
+/// `file:` keeps ffmpeg from reading `take:2.mp4` as a protocol or `-x.mp4` as an option.
+fn file_url(path: &str) -> String {
+    format!("file:{path}")
+}
+
+/// Like `file_url`, but leaves anything that is not a local file (a URL) to ffmpeg.
+fn input_url(path: &str) -> String {
+    if Path::new(path).exists() { file_url(path) } else { path.into() }
 }
 
 fn is_image(path: &str) -> bool {
@@ -383,12 +399,21 @@ fn is_image(path: &str) -> bool {
     matches!(ext.as_deref(), Some("png" | "jpg" | "jpeg" | "webp" | "bmp" | "tif" | "tiff"))
 }
 
+/// Also true for two hard links to one file: writing to one destroys the other.
+#[cfg(unix)]
+fn same_file(a: &str, b: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    matches!((std::fs::metadata(a), std::fs::metadata(b)), (Ok(x), Ok(y)) if (x.dev(), x.ino()) == (y.dev(), y.ino()))
+}
+
+#[cfg(not(unix))]
 fn same_file(a: &str, b: &str) -> bool {
     matches!((Path::new(a).canonicalize(), Path::new(b).canonicalize()), (Ok(x), Ok(y)) if x == y)
 }
 
 fn run() -> Result<(), String> {
-    let mut args = std::env::args().skip(1);
+    let args: Result<Vec<_>, _> = std::env::args_os().skip(1).map(|a| a.into_string()).collect();
+    let mut args = args.map_err(|a| format!("not a UTF-8 path, rename it first: {}", a.display()))?.into_iter();
     let (mut input, mut csv_path, mut show) = (None, None, None);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -409,14 +434,20 @@ fn run() -> Result<(), String> {
     });
     for out in std::iter::once(&csv_path).chain(&show) {
         if same_file(out, &input) {
-            return Err(format!("refusing to overwrite the input video with {out}"));
+            return Err(format!("refusing to overwrite the input with {out}"));
         }
     }
     let v = probe(&input)?;
     let (aw, ah) = (AW.min(v.w), ((AW.min(v.w) * v.h + v.w / 2) / v.w).clamp(1, v.h));
 
+    // Before the encoder starts: a bad CSV path must not cost the user an existing overlay file.
+    let mut csv = BufWriter::new(File::create(&csv_path).map_err(|e| format!("{csv_path}: {e}"))?);
+    if show.as_ref().is_some_and(|out| same_file(out, &csv_path)) {
+        return Err(format!("--csv and --show are the same file: {csv_path}"));
+    }
+
     let mut dec = Command::new("ffmpeg")
-        .args(["-v", "error", "-nostdin", "-i", &input, "-map", "0:v:0"])
+        .args(["-v", "error", "-nostdin", "-i", &input_url(&input), "-map", "0:v:0"])
         // scale = guard: the pipe must carry exactly w*h*3 bytes per frame
         .args(["-vf", &format!("scale={}:{}", v.w, v.h), "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
         .stdout(Stdio::piped())
@@ -428,21 +459,25 @@ fn run() -> Result<(), String> {
             let mut c = Command::new("ffmpeg");
             c.args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24"])
                 .args(["-s", &format!("{}x{}", v.w, v.h), "-framerate", &v.fps, "-i", "pipe:0"]);
+            let (sar, out_url) = (&v.sar, file_url(out));
             if is_image(out) {
                 // still image: ffmpeg picks the codec from the extension; -update keeps the last frame
-                c.args(["-update", "1", out]);
+                c.args(["-vf", &format!("setsar={sar}"), "-update", "1", &out_url]);
             } else {
-                c.args(["-i", &input, "-map", "0:v", "-map", "1:a?", "-c:a", "copy", "-c:v", "libx264"])
+                // yuv420p needs even sides: an odd frame loses its last column/row
+                let vf = format!(
+                    "crop=trunc(iw/2)*2:trunc(ih/2)*2:0:0,scale=out_color_matrix=bt709,format=yuv420p,setsar={sar}"
+                );
+                c.args(["-i", &input_url(&input), "-map", "0:v", "-map", "1:a?", "-c:a", "copy", "-c:v", "libx264"])
                     // shortcut: always tagged BT.709 (HD); upgrade if SD/HDR sources show a colour shift
-                    .args(["-preset", "medium", "-crf", "18", "-vf", "scale=out_color_matrix=bt709,format=yuv420p"])
-                    .args(["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", out]);
+                    .args(["-preset", "medium", "-crf", "18", "-vf", &vf])
+                    .args(["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", &out_url]);
             }
             Some(c.stdin(Stdio::piped()).spawn().map_err(|e| format!("ffmpeg: {e}"))?)
         }
     };
 
     let mut src = dec.stdout.take().expect("piped");
-    let mut csv = BufWriter::new(File::create(&csv_path).map_err(|e| format!("{csv_path}: {e}"))?);
     let csv_err = |e: std::io::Error| format!("{csv_path}: {e}");
     writeln!(csv, "frame,time_s,subject_x,subject_y,grid_point,grid_dist,spiral_eye,spiral_dist,match,score")
         .map_err(csv_err)?;
@@ -489,21 +524,27 @@ fn run() -> Result<(), String> {
         }
     }
     csv.flush().map_err(csv_err)?;
-    if !dec.wait().map_err(|e| e.to_string())?.success() {
+    let decoded = dec.wait().map_err(|e| e.to_string())?.success();
+    // Wait for the encoder even after a decode error, so it is not left writing after we exit.
+    let encoded = match enc {
+        Some(mut e) => {
+            drop(e.stdin.take());
+            e.wait().map_err(|e| e.to_string())?.success()
+        }
+        None => true,
+    };
+    if !decoded {
         return Err("ffmpeg could not decode the whole video".into());
     }
-    if let Some(mut e) = enc {
-        drop(e.stdin.take());
-        if !e.wait().map_err(|e| e.to_string())?.success() {
-            return Err("ffmpeg could not write the overlay video".into());
-        }
+    if !encoded {
+        return Err("ffmpeg could not write the overlay".into());
     }
     let mean = if found > 0 { total / found as f64 } else { 0.0 };
     let pct = if n > 0 { 100.0 * good as f64 / n as f64 } else { 0.0 };
     eprintln!("\r{n} frames, {found} with a subject, mean score {mean:.1}, {pct:.0}% of frames >= 70");
     eprintln!("csv: {csv_path}");
     if let Some(out) = show {
-        eprintln!("video: {out}");
+        eprintln!("overlay: {out}");
     }
     Ok(())
 }
