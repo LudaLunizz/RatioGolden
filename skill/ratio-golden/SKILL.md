@@ -13,7 +13,7 @@ Pick the route by file type (`file --mime-type -b FILE` when the extension is un
 
 1. **Video** (mp4, mkv, mov, webm, ...):
    `nice -n 10 ratio-golden VIDEO --csv DIR/STEM.golden.csv [--show DIR/STEM.golden.mp4]`.
-   Runs at about 100 fps hidden and 60 fps with the overlay at 1080p. For anything over a few minutes, say how long it will take and run it in the background.
+   Runs at about 100 fps hidden and 45 fps with the overlay at 1080p. For anything over a few minutes, say how long it will take and run it in the background.
 2. **Image** (png, jpg, webp, bmp, tiff, ...):
    `ratio-golden IMAGE --csv DIR/STEM.golden.csv [--show DIR/STEM.golden.png]`.
 3. **PDF**: render the pages, then score each page as an image:
@@ -32,4 +32,4 @@ Pick the route by file type (`file --mime-type -b FILE` when the extension is un
 - For videos, also name the stretches with the best and worst scores (group the CSV by second).
 - When you made an overlay image, open it with Read and check it before describing it.
 
-Known limits (say so when they apply): one subject point per frame, so two equally strong regions give a point between them; HUD/UI and text count as salient; `time_s` assumes a constant frame rate. On text pages, the "subject" is the densest block of contrast, so treat the score as a layout balance hint, not a verdict.
+Known limits (say so when they apply): one subject point per frame, so two equally strong regions give a point between them; HUD/UI and text count as salient; transparency is ignored (flatten a transparent image first); `time_s` assumes a constant frame rate. On text pages, the "subject" is the densest block of contrast, so treat the score as a layout balance hint, not a verdict.

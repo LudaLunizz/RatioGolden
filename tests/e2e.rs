@@ -91,6 +91,58 @@ fn still_image_in_and_out() {
     std::fs::remove_dir_all(src.parent().unwrap()).unwrap();
 }
 
+fn probe(entries: &str, p: &Path) -> String {
+    let a = ["-v", "error", "-select_streams", "v:0", "-show_entries", entries, "-of", "csv=p=0"];
+    String::from_utf8(Command::new("ffprobe").args(a).arg(p).output().unwrap().stdout).unwrap().trim().into()
+}
+
+/// A JPEG with EXIF orientation 6 (portrait phone photo): the overlay must have the size ffmpeg itself decodes to.
+#[test]
+fn exif_rotated_photo_keeps_its_shape() {
+    let t = "exif";
+    let (jpg, csv, refr, out) = (tmp(t, "p.jpg"), tmp(t, "p.csv"), tmp(t, "ref.png"), tmp(t, "out.png"));
+    ffmpeg(&["-f", "lavfi", "-i", "testsrc=s=320x180", "-frames:v", "1", s(&jpg)]);
+    let mut d = std::fs::read(&jpg).unwrap();
+    let app1 = b"\xff\xe1\x00\x22Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+    d.splice(2..2, app1.iter().copied());
+    std::fs::write(&jpg, d).unwrap();
+    ffmpeg(&["-i", s(&jpg), s(&refr)]); // older ffmpeg ignores EXIF: compare, do not hard-code 180x320
+    assert!(Command::new(BIN).args([s(&jpg), "--csv", s(&csv), "--show", s(&out)]).status().unwrap().success());
+    assert_eq!(probe("stream=width,height", &out), probe("stream=width,height", &refr));
+    std::fs::remove_dir_all(jpg.parent().unwrap()).unwrap();
+}
+
+/// Odd size, anamorphic pixels, and names ffmpeg would read as a protocol or an option.
+#[test]
+fn odd_size_wide_pixels_and_awkward_names() {
+    let t = "names";
+    let src = tmp(t, "take:2.mkv");
+    ffmpeg(&["-f", "lavfi", "-i", "testsrc=s=321x181:r=5:d=1,setsar=4/3", "-c:v", "ffv1", &format!("file:{}", s(&src))]);
+    let dir = src.parent().unwrap();
+    let run = |a: &[&str]| Command::new(BIN).current_dir(dir).args(a).status().unwrap().success();
+    assert!(run(&["take:2.mkv", "--csv", "a.csv", "--show", "-o:1.mp4"]));
+    assert_eq!(probe("stream=width,height,sample_aspect_ratio", &dir.join("-o:1.mp4")), "320,180,4:3");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn bad_outputs_leave_existing_files_alone() {
+    let t = "outputs";
+    let (src, link, prev) = (tmp(t, "in.mp4"), tmp(t, "link.mp4"), tmp(t, "prev.mp4"));
+    ffmpeg(&["-f", "lavfi", "-i", "color=c=gray:s=64x36:r=5:d=1", s(&src)]);
+    std::fs::hard_link(&src, &link).unwrap();
+    std::fs::write(&prev, "keep").unwrap();
+    let before = std::fs::read(&src).unwrap();
+    let run = |a: &[&str]| Command::new(BIN).args(a).status().unwrap().success();
+    assert!(!run(&[s(&src), "--csv", s(&tmp(t, "a.csv")), "--show", s(&link)]), "hard link to the input");
+    assert_eq!(before, std::fs::read(&src).unwrap());
+    assert!(!run(&[s(&src), "--csv", s(&tmp(t, "no-dir/a.csv")), "--show", s(&prev)]), "bad CSV path");
+    assert_eq!(std::fs::read(&prev).unwrap(), b"keep");
+    let same = tmp(t, "same.mp4");
+    assert!(!run(&[s(&src), "--csv", s(&same), "--show", s(&same)]), "one file for both outputs");
+    std::fs::remove_dir_all(src.parent().unwrap()).unwrap();
+}
+
 #[test]
 fn refuses_to_overwrite_the_input() {
     let t = "refuse";
