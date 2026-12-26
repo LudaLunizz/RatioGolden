@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.2 (2026-12-26)
 
 - A damaged or cut-off input is no longer passed off as a clean result: the readable part is still scored, with a
   message and exit code 2 (#16).

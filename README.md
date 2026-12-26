@@ -15,12 +15,11 @@ ratio-golden IMAGE --show OUT.png          # an image in, the overlay as an imag
 Exit code: 0 = done, 1 = failed (an existing CSV is left as it was), 2 = done, but the input is damaged and only the
 readable part is scored.
 
-## What's new in 0.2.1
+## What's new in 0.2.2
 
-- Safer outputs: a hard link to the input, one file for both `--csv` and `--show`, a bad `--csv` path or a missing
-  `--show` folder is refused before an existing file is touched.
-- Portrait phone photos (EXIF rotation) are no longer squashed, and anamorphic video keeps its pixel aspect ratio.
-- `--show` works for odd sizes, and file names like `take:2.mp4` work.
+- A damaged or cut-off input is reported: the readable part is still scored, but the exit code is now 2 instead of 0.
+- Images with `%` in the name work (`50%done.png`, `my%20drawing.jpg`).
+- An existing CSV is only replaced once the run has finished, so a failed overlay no longer costs it.
 
 Full history in [CHANGELOG.md](CHANGELOG.md).
 
