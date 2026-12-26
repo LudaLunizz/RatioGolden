@@ -26,7 +26,7 @@ Pick the route by file type (`file --mime-type -b FILE` when the extension is un
    (Debian/Ubuntu: `libreoffice-writer` for text, `-impress` for slides, `-calc` for sheets): tell the user, don't install it yourself.
 5. Anything else (text, audio, archives): say there is nothing visual to score and stop.
 
-**Reading the result.** The program's last lines give the frames, how many have a subject, the mean score and the % of frames >= 70. The CSV columns are `frame, time_s, subject_x, subject_y, grid_point, grid_dist, spiral_eye, spiral_dist, match, score` (0-1 coordinates, y down; empty = no clear subject).
+**Reading the result.** Exit code 2 = the input is damaged and only the readable part is scored: say so in the reply. The program's last lines give the frames, how many have a subject, the mean score and the % of frames >= 70. The CSV columns are `frame, time_s, subject_x, subject_y, grid_point, grid_dist, spiral_eye, spiral_dist, match, score` (0-1 coordinates, y down; empty = no clear subject).
 - Score: 100 = subject on a phi point or spiral eye; about 29 = dead centre; 0 = 0.236 or more away.
 - Reply in a few lines: the mean score (per page for a PDF, best and worst page), where the subject sits, which golden point is nearest, and which way to move or crop so it lands on that point (e.g. "subject at 0.48/0.53, nearest is the bottom-left phi point at 0.382/0.618: crop or move it left and down").
 - For videos, also name the stretches with the best and worst scores (group the CSV by second).
