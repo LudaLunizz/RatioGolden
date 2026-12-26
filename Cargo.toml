@@ -1,6 +1,6 @@
 [package]
 name = "ratio-golden"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 description = "Scores the golden-ratio composition of every frame of a video or image (CSV, optional overlay)"
 license = "GPL-3.0-only"
