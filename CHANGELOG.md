@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 (2026-12-26)
 
 - Photos with an EXIF rotation (portrait phone JPEGs) are no longer squashed to landscape before scoring.
 - `--show` works for videos and images with an odd width or height (the last column/row is cropped for H.264), and
