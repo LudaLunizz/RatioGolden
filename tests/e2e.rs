@@ -138,8 +138,12 @@ fn bad_outputs_leave_existing_files_alone() {
     assert_eq!(before, std::fs::read(&src).unwrap());
     assert!(!run(&[s(&src), "--csv", s(&tmp(t, "no-dir/a.csv")), "--show", s(&prev)]), "bad CSV path");
     assert_eq!(std::fs::read(&prev).unwrap(), b"keep");
+    assert!(!run(&[s(&src), "--csv", s(&prev), "--show", s(&tmp(t, "no-dir/o.mp4"))]), "bad overlay folder");
+    assert_eq!(std::fs::read(&prev).unwrap(), b"keep");
+    assert!(!run(&[s(&src), "--csv", s(&prev), "--show", s(&prev)]), "one existing file for both outputs");
+    assert_eq!(std::fs::read(&prev).unwrap(), b"keep");
     let same = tmp(t, "same.mp4");
-    assert!(!run(&[s(&src), "--csv", s(&same), "--show", s(&same)]), "one file for both outputs");
+    assert!(!run(&[s(&src), "--csv", s(&same), "--show", s(&same)]), "one new file for both outputs");
     std::fs::remove_dir_all(src.parent().unwrap()).unwrap();
 }
 
