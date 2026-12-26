@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- A damaged or cut-off input is no longer passed off as a clean result: the readable part is still scored, with a
+  message and exit code 2 (#16).
+- Images with `%d` or `%20d` in the name or folder (`50%done.png`, `my%20drawing.jpg`) work (#16).
+- An existing CSV is only replaced once the run has finished, so an overlay that cannot be written (a folder, an unknown
+  type, no permission) no longer costs it (#16).
+
 ## 0.2.1 (2026-12-26)
 
 - Photos with an EXIF rotation (portrait phone JPEGs) are no longer squashed to landscape before scoring.

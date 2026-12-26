@@ -125,6 +125,44 @@ fn odd_size_wide_pixels_and_awkward_names() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// ffmpeg reads `%d` and `%20d` in an image name (or its folder) as a numbered series.
+#[cfg(unix)]
+#[test]
+fn percent_in_an_image_name() {
+    let t = "percent";
+    let png = tmp(t, "p.png");
+    ffmpeg(&["-f", "lavfi", "-i", "testsrc=s=320x180", "-frames:v", "1", s(&png)]);
+    let dir = png.parent().unwrap();
+    std::fs::create_dir(dir.join("100%done")).unwrap();
+    let run = |a: &[&str]| assert!(Command::new(BIN).current_dir(dir).args(a).status().unwrap().success(), "{a:?}");
+    run(&["p.png", "--csv", "ref.csv"]);
+    // a PNG called .jpg: the type must still come from the content
+    for (name, out) in [("50%done.png", "o1.png"), ("my%20drawing.jpg", "o.mp4"), ("100%done/p.png", "o.png")] {
+        std::fs::copy(&png, dir.join(name)).unwrap();
+        run(&[name, "--csv", "a.csv", "--show", out]);
+        assert_eq!(std::fs::read(dir.join("a.csv")).unwrap(), std::fs::read(dir.join("ref.csv")).unwrap(), "{name}");
+        assert_eq!(probe("stream=width,height", &dir.join(out)), "320,180", "{name}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A damaged video is scored as far as it can be read, but never with exit code 0.
+#[test]
+fn damaged_video_is_reported() {
+    let t = "damaged";
+    let (src, bad, csv) = (source(t), tmp(t, "bad.mkv"), tmp(t, "bad.csv"));
+    let mkv = tmp(t, "good.mkv");
+    ffmpeg(&["-i", s(&src), "-c", "copy", s(&mkv)]);
+    let whole = std::fs::read(&mkv).unwrap();
+    std::fs::write(&bad, &whole[..whole.len() * 6 / 10]).unwrap();
+    let run = |f: &Path| Command::new(BIN).args([s(f), "--csv", s(&csv)]).status().unwrap().code();
+    assert_eq!(run(&bad), Some(2));
+    let rows = std::fs::read_to_string(&csv).unwrap().lines().count() - 1;
+    assert!((1..50).contains(&rows), "{rows} rows");
+    assert_eq!(run(&mkv), Some(0));
+    std::fs::remove_dir_all(src.parent().unwrap()).unwrap();
+}
+
 #[test]
 fn bad_outputs_leave_existing_files_alone() {
     let t = "outputs";
@@ -141,6 +179,10 @@ fn bad_outputs_leave_existing_files_alone() {
     assert!(!run(&[s(&src), "--csv", s(&prev), "--show", s(&tmp(t, "no-dir/o.mp4"))]), "bad overlay folder");
     assert_eq!(std::fs::read(&prev).unwrap(), b"keep");
     assert!(!run(&[s(&src), "--csv", s(&prev), "--show", s(&prev)]), "one existing file for both outputs");
+    assert_eq!(std::fs::read(&prev).unwrap(), b"keep");
+    assert!(!run(&[s(&src), "--csv", s(&prev), "--show", s(src.parent().unwrap())]), "a folder as overlay");
+    assert_eq!(std::fs::read(&prev).unwrap(), b"keep");
+    assert!(!run(&[s(&src), "--csv", s(&prev), "--show", s(&tmp(t, "o.nope"))]), "unknown overlay type");
     assert_eq!(std::fs::read(&prev).unwrap(), b"keep");
     let same = tmp(t, "same.mp4");
     assert!(!run(&[s(&src), "--csv", s(&same), "--show", s(&same)]), "one new file for both outputs");

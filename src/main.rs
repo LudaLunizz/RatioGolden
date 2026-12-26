@@ -7,8 +7,8 @@
 //! Needs ffmpeg + ffprobe on PATH.
 
 use std::f64::consts::FRAC_PI_2;
-use std::fs::File;
-use std::io::{BufWriter, ErrorKind, Read, Write};
+use std::fs::{File, OpenOptions};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
@@ -26,7 +26,8 @@ const CORNERS: [&str; 4] = ["top-left", "top-right", "bottom-left", "bottom-righ
 const USAGE: &str = "usage: ratio-golden VIDEO|IMAGE [--csv OUT.csv] [--show OUT.mp4|OUT.png]
   hidden (default): writes the per-frame CSV only (default ./<name>.golden.csv)
   --show OUT.mp4:   also renders the video with the golden-ratio overlay (audio copied)
-  --show OUT.png:   image out (png/jpg/webp/...): the overlay on the image (last frame of a video)";
+  --show OUT.png:   image out (png/jpg/webp/...): the overlay on the image (last frame of a video)
+  exit code: 0 = done, 1 = failed, 2 = done, but the input is damaged and only the readable part is scored";
 
 /// Phi-grid line positions, normalized.
 fn grid() -> [f64; 2] {
@@ -356,11 +357,13 @@ struct Video {
 }
 
 fn probe(path: &str) -> Result<Video, String> {
-    let out = Command::new("ffprobe")
+    let mut c = Command::new("ffprobe");
+    add_input(&mut c, path)?;
+    let out = c
         // One decoded frame too: a JPEG's EXIF rotation is only on the frame, not on the stream.
         .args(["-v", "error", "-select_streams", "v:0", "-read_intervals", "%+#1", "-show_entries"])
         .args(["stream=width,height,r_frame_rate,sample_aspect_ratio:stream_side_data=rotation:frame_side_data=rotation"])
-        .args(["-of", "default=nw=1", &input_url(path)])
+        .args(["-of", "default=nw=1"])
         .output()
         .map_err(|e| format!("ffprobe: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout);
@@ -394,6 +397,33 @@ fn input_url(path: &str) -> String {
     if Path::new(path).exists() { file_url(path) } else { path.into() }
 }
 
+/// ffmpeg reads an image called `50%done.png` as a numbered series, whatever the escaping.
+fn looks_numbered(path: &str) -> bool {
+    cfg!(unix) && path.contains('%') && is_image(path) && Path::new(path).is_file()
+}
+
+/// Adds `-i`; an image with a `%` name goes in as stdin, where ffmpeg cannot see that name.
+fn add_input(c: &mut Command, path: &str) -> Result<(), String> {
+    if looks_numbered(path) {
+        c.args(["-i", "file:/dev/stdin"]).stdin(File::open(path).map_err(|e| format!("{path}: {e}"))?);
+    } else {
+        c.args(["-i", &input_url(path)]);
+    }
+    Ok(())
+}
+
+/// Passes ffmpeg's errors on to our stderr and counts them: it exits 0 as long as some frames decode.
+fn count_errors(log: impl Read) -> usize {
+    BufReader::new(log)
+        .split(b'\n')
+        .map_while(Result::ok)
+        .map(|l| String::from_utf8_lossy(&l).into_owned())
+        // a frame with visible damage is only a warning to ffmpeg
+        .filter(|l| ["[error]", "[fatal]", "corrupt decoded frame"].iter().any(|k| l.contains(k)))
+        .inspect(|l| eprintln!("{l}"))
+        .count()
+}
+
 fn is_image(path: &str) -> bool {
     let ext = Path::new(path).extension().map(|e| e.to_string_lossy().to_lowercase());
     matches!(ext.as_deref(), Some("png" | "jpg" | "jpeg" | "webp" | "bmp" | "tif" | "tiff"))
@@ -411,7 +441,7 @@ fn same_file(a: &str, b: &str) -> bool {
     matches!((Path::new(a).canonicalize(), Path::new(b).canonicalize()), (Ok(x), Ok(y)) if x == y)
 }
 
-fn run() -> Result<(), String> {
+fn run() -> Result<ExitCode, String> {
     let args: Result<Vec<_>, _> = std::env::args_os().skip(1).map(|a| a.into_string()).collect();
     let mut args = args.map_err(|a| format!("not a UTF-8 path, rename it first: {}", a.display()))?.into_iter();
     let (mut input, mut csv_path, mut show) = (None, None, None);
@@ -421,7 +451,7 @@ fn run() -> Result<(), String> {
             "--show" => show = Some(args.next().ok_or("--show needs a path")?),
             "-h" | "--help" => {
                 println!("{USAGE}");
-                return Ok(());
+                return Ok(ExitCode::SUCCESS);
             }
             s if s.starts_with('-') || input.is_some() => return Err(format!("unexpected argument {s}\n{USAGE}")),
             _ => input = Some(a),
@@ -437,30 +467,30 @@ fn run() -> Result<(), String> {
             return Err(format!("refusing to overwrite the input with {out}"));
         }
     }
-    // Outputs are checked before the CSV is created: a refused run must not empty an existing file.
-    let clash = || match &show {
-        Some(out) if same_file(out, &csv_path) => Err(format!("--csv and --show are the same file: {csv_path}")),
-        _ => Ok(()),
-    };
-    clash()?;
-    let show_dir = show.as_ref().and_then(|out| Path::new(out).parent()).filter(|d| !d.as_os_str().is_empty());
-    if let Some(d) = show_dir.filter(|d| !d.is_dir()) {
-        return Err(format!("--show: no such folder: {}", d.display()));
-    }
     let v = probe(&input)?;
     let (aw, ah) = (AW.min(v.w), ((AW.min(v.w) * v.h + v.w / 2) / v.w).clamp(1, v.h));
 
-    // Before the encoder starts: a bad CSV path must not cost the user an existing overlay file.
-    let mut csv = BufWriter::new(File::create(&csv_path).map_err(|e| format!("{csv_path}: {e}"))?);
-    clash()?; // again: a new file can only be compared once it exists
+    // Opened before the encoder starts, so a bad CSV path does not cost an existing overlay, but not emptied:
+    // only a finished run replaces an existing CSV. Kept open so the reader of a named pipe stays connected.
+    let csv_err = |e: std::io::Error| format!("{csv_path}: {e}");
+    let _csv_open = OpenOptions::new().write(true).create(true).truncate(false).open(&csv_path).map_err(csv_err)?;
+    if show.as_ref().is_some_and(|out| same_file(out, &csv_path)) {
+        return Err(format!("--csv and --show are the same file: {csv_path}"));
+    }
 
-    let mut dec = Command::new("ffmpeg")
-        .args(["-v", "error", "-nostdin", "-i", &input_url(&input), "-map", "0:v:0"])
+    let mut c = Command::new("ffmpeg");
+    c.args(["-v", "level+warning", "-nostdin"]);
+    add_input(&mut c, &input)?;
+    let mut dec = c
         // scale = guard: the pipe must carry exactly w*h*3 bytes per frame
-        .args(["-vf", &format!("scale={}:{}", v.w, v.h), "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
+        .args(["-map", "0:v:0", "-vf", &format!("scale={}:{}", v.w, v.h)])
+        .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("ffmpeg: {e}"))?;
+    let log = dec.stderr.take().expect("piped");
+    let errors = std::thread::spawn(move || count_errors(log));
     let mut enc = match &show {
         None => None,
         Some(out) => {
@@ -476,9 +506,11 @@ fn run() -> Result<(), String> {
                 let vf = format!(
                     "crop=trunc(iw/2)*2:trunc(ih/2)*2:0:0,scale=out_color_matrix=bt709,format=yuv420p,setsar={sar}"
                 );
-                c.args(["-i", &input_url(&input), "-map", "0:v", "-map", "1:a?", "-c:a", "copy", "-c:v", "libx264"])
-                    // shortcut: always tagged BT.709 (HD); upgrade if SD/HDR sources show a colour shift
-                    .args(["-preset", "medium", "-crf", "18", "-vf", &vf])
+                if !looks_numbered(&input) {
+                    c.args(["-i", &input_url(&input), "-map", "0:v", "-map", "1:a?", "-c:a", "copy"]);
+                }
+                // shortcut: always tagged BT.709 (HD); upgrade if SD/HDR sources show a colour shift
+                c.args(["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-vf", &vf])
                     .args(["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", &out_url]);
             }
             Some(c.stdin(Stdio::piped()).spawn().map_err(|e| format!("ffmpeg: {e}"))?)
@@ -486,9 +518,9 @@ fn run() -> Result<(), String> {
     };
 
     let mut src = dec.stdout.take().expect("piped");
-    let csv_err = |e: std::io::Error| format!("{csv_path}: {e}");
-    writeln!(csv, "frame,time_s,subject_x,subject_y,grid_point,grid_dist,spiral_eye,spiral_dist,match,score")
-        .map_err(csv_err)?;
+    // shortcut: the CSV stays in memory until the end (~15 MB per hour at 60 fps); a temp file if that gets too big
+    let mut csv =
+        String::from("frame,time_s,subject_x,subject_y,grid_point,grid_dist,spiral_eye,spiral_dist,match,score\n");
     let (ts, spirals) = (targets(), (0..4).map(spiral).collect::<Vec<_>>());
     let mut buf = vec![0u8; v.w * v.h * 3];
     let mut mask = vec![0f32; v.w * v.h];
@@ -502,21 +534,19 @@ fn run() -> Result<(), String> {
         }
         let a = subject(&lab_grid(&buf, v.w, v.h, aw, ah), aw, ah).map(|(x, y)| analyse(&ts, x, y));
         let t = n as f64 / v.fps_f; // CFR: frame index / fps
-        match &a {
+        csv += &match &a {
             Some(a) => {
                 let (g, s, b) = (a.grid.0, a.spiral.0, a.best());
-                writeln!(
-                    csv,
-                    "{n},{t:.4},{:.4},{:.4},{},{:.4},{},{:.4},{},{:.0}",
-                    a.x, a.y, CORNERS[g.corner], a.grid.1, CORNERS[s.corner], a.spiral.1, b.kind, a.score
-                )
-                .map_err(csv_err)?;
                 found += 1;
                 total += a.score;
                 good += usize::from(a.score >= 70.0);
+                format!(
+                    "{n},{t:.4},{:.4},{:.4},{},{:.4},{},{:.4},{},{:.0}\n",
+                    a.x, a.y, CORNERS[g.corner], a.grid.1, CORNERS[s.corner], a.spiral.1, b.kind, a.score
+                )
             }
-            None => writeln!(csv, "{n},{t:.4},,,,,,,,").map_err(csv_err)?,
-        }
+            None => format!("{n},{t:.4},,,,,,,,\n"),
+        };
         if let Some(e) = enc.as_mut() {
             if let Some(a) = &a {
                 let (s, b) = (held.map(|h| h.0), held.map(|h| h.1));
@@ -524,14 +554,13 @@ fn run() -> Result<(), String> {
             }
             draw(&mut Canvas::new(&mut buf, &mut mask, v.w, v.h), a.as_ref().zip(held), &spirals);
             let stdin = e.stdin.as_mut().expect("piped");
-            stdin.write_all(&buf).map_err(|e| format!("encoder: {e}"))?;
+            stdin.write_all(&buf).map_err(|e| format!("could not write the overlay: {e}"))?;
         }
         n += 1;
         if n % 600 == 0 {
             eprint!("\r{n} frames");
         }
     }
-    csv.flush().map_err(csv_err)?;
     let decoded = dec.wait().map_err(|e| e.to_string())?.success();
     // Wait for the encoder even after a decode error, so it is not left writing after we exit.
     let encoded = match enc {
@@ -541,12 +570,14 @@ fn run() -> Result<(), String> {
         }
         None => true,
     };
-    if !decoded {
+    let errors = errors.join().expect("log reader");
+    if !decoded || n == 0 {
         return Err("ffmpeg could not decode the whole video".into());
     }
     if !encoded {
         return Err("ffmpeg could not write the overlay".into());
     }
+    std::fs::write(&csv_path, csv).map_err(csv_err)?;
     let mean = if found > 0 { total / found as f64 } else { 0.0 };
     let pct = if n > 0 { 100.0 * good as f64 / n as f64 } else { 0.0 };
     eprintln!("\r{n} frames, {found} with a subject, mean score {mean:.1}, {pct:.0}% of frames >= 70");
@@ -554,12 +585,16 @@ fn run() -> Result<(), String> {
     if let Some(out) = show {
         eprintln!("overlay: {out}");
     }
-    Ok(())
+    if errors > 0 {
+        eprintln!("ratio-golden: damaged input ({errors} ffmpeg errors): only the readable part is scored");
+        return Ok(ExitCode::from(2));
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn main() -> ExitCode {
     match run() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(e) => {
             eprintln!("ratio-golden: {e}");
             ExitCode::FAILURE
