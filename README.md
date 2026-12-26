@@ -12,12 +12,12 @@ ratio-golden VIDEO --show OUT.mp4          # visible: CSV + video with the overl
 ratio-golden IMAGE --show OUT.png          # an image in, the overlay as an image out (png/jpg/webp/bmp/tiff)
 ```
 
-## What's new in 0.2.0
+## What's new in 0.2.1
 
-- New overlay look: anti-aliased, see-through phi hairlines and spiral with a soft shadow, a thin subject ring, a
-  glowing dot on the nearest golden point, coral → amber → mint score colours and the score in a rounded pill.
-  Scores and CSV are unchanged.
-- Skill: the LibreOffice conversion is time-limited, and a missing LibreOffice part is named instead of failing silently.
+- Safer outputs: a hard link to the input, one file for both `--csv` and `--show`, a bad `--csv` path or a missing
+  `--show` folder is refused before an existing file is touched.
+- Portrait phone photos (EXIF rotation) are no longer squashed, and anamorphic video keeps its pixel aspect ratio.
+- `--show` works for odd sizes, and file names like `take:2.mp4` work.
 
 Full history in [CHANGELOG.md](CHANGELOG.md).
 
