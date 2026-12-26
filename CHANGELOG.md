@@ -7,7 +7,7 @@
   keeps the pixel aspect ratio of anamorphic video.
 - File names like `take:2.mp4` and output names starting with `-` work; a non-UTF-8 path gives an error, not a crash.
 - A hard link to the input is refused as output, `--csv` and `--show` can no longer be the same file, and a bad
-  `--csv` path no longer overwrites an existing `--show` file.
+  `--csv` path or a missing `--show` folder no longer costs an existing file at the other path.
 
 ## 0.2.0 (2026-12-20)
 

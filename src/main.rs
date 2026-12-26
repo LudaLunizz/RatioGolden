@@ -437,14 +437,22 @@ fn run() -> Result<(), String> {
             return Err(format!("refusing to overwrite the input with {out}"));
         }
     }
+    // Outputs are checked before the CSV is created: a refused run must not empty an existing file.
+    let clash = || match &show {
+        Some(out) if same_file(out, &csv_path) => Err(format!("--csv and --show are the same file: {csv_path}")),
+        _ => Ok(()),
+    };
+    clash()?;
+    let show_dir = show.as_ref().and_then(|out| Path::new(out).parent()).filter(|d| !d.as_os_str().is_empty());
+    if let Some(d) = show_dir.filter(|d| !d.is_dir()) {
+        return Err(format!("--show: no such folder: {}", d.display()));
+    }
     let v = probe(&input)?;
     let (aw, ah) = (AW.min(v.w), ((AW.min(v.w) * v.h + v.w / 2) / v.w).clamp(1, v.h));
 
     // Before the encoder starts: a bad CSV path must not cost the user an existing overlay file.
     let mut csv = BufWriter::new(File::create(&csv_path).map_err(|e| format!("{csv_path}: {e}"))?);
-    if show.as_ref().is_some_and(|out| same_file(out, &csv_path)) {
-        return Err(format!("--csv and --show are the same file: {csv_path}"));
-    }
+    clash()?; // again: a new file can only be compared once it exists
 
     let mut dec = Command::new("ffmpeg")
         .args(["-v", "error", "-nostdin", "-i", &input_url(&input), "-map", "0:v:0"])
