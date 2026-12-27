@@ -185,8 +185,12 @@ fn bad_outputs_leave_existing_files_alone() {
     assert_eq!(std::fs::read(&prev).unwrap(), b"keep");
     assert!(!run(&[s(&src), "--csv", s(&prev), "--show", s(&tmp(t, "o.nope"))]), "unknown overlay type");
     assert_eq!(std::fs::read(&prev).unwrap(), b"keep");
+    let fresh = tmp(t, "fresh.csv");
+    assert!(!run(&[s(&src), "--csv", s(&fresh), "--show", s(&tmp(t, "o.nope"))]), "new CSV, failed run");
+    assert!(!fresh.exists(), "a failed run left an empty CSV");
     let same = tmp(t, "same.mp4");
     assert!(!run(&[s(&src), "--csv", s(&same), "--show", s(&same)]), "one new file for both outputs");
+    assert!(!same.exists(), "a refused run left an empty file");
     std::fs::remove_dir_all(src.parent().unwrap()).unwrap();
 }
 
@@ -204,6 +208,30 @@ fn flat_frames_have_full_empty_rows() {
         assert_eq!(r.len(), rows[0].len(), "{r:?}");
         assert!(!r[1].is_empty() && r[2..].iter().all(|f| f.is_empty()), "{r:?}");
     }
+    std::fs::remove_dir_all(src.parent().unwrap()).unwrap();
+}
+
+/// ffmpeg's own choice for .webp is an animation; an image target must give the last frame only.
+#[test]
+fn video_to_webp_gives_the_last_frame() {
+    let t = "webp";
+    let (src, csv, out, png) = (source(t), tmp(t, "a.csv"), tmp(t, "o.webp"), tmp(t, "o.png"));
+    for o in [&out, &png] {
+        assert!(Command::new(BIN).args([s(&src), "--csv", s(&csv), "--show", s(o)]).status().unwrap().success());
+    }
+    let webp = std::fs::read(&out).unwrap();
+    assert_eq!((&webp[..4], &webp[8..12]), (&b"RIFF"[..], &b"WEBP"[..]));
+    assert!(!webp.windows(4).any(|w| w == b"ANMF"), "an animation, not a still");
+    // Same picture as the PNG of the last frame, apart from the lossy compression.
+    let grey = |p: &Path| {
+        let raw = p.with_extension("raw");
+        ffmpeg(&["-i", s(p), "-f", "rawvideo", "-pix_fmt", "gray", s(&raw)]);
+        std::fs::read(raw).unwrap()
+    };
+    let (a, b) = (grey(&out), grey(&png));
+    assert_eq!(a.len(), b.len());
+    let diff = a.iter().zip(&b).map(|(x, y)| f64::from(x.abs_diff(*y))).sum::<f64>() / a.len() as f64;
+    assert!(diff < 3.0, "mean difference {diff}");
     std::fs::remove_dir_all(src.parent().unwrap()).unwrap();
 }
 

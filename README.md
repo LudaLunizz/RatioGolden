@@ -12,8 +12,8 @@ ratio-golden VIDEO --show OUT.mp4          # visible: CSV + video with the overl
 ratio-golden IMAGE --show OUT.png          # an image in, the overlay as an image out (png/jpg/webp/bmp/tiff)
 ```
 
-Exit code: 0 = done, 1 = failed (an existing CSV is left as it was), 2 = done, but the input is damaged and only the
-readable part is scored.
+Exit code: 0 = done, 1 = failed (an existing CSV is left as it was; an existing overlay may already be overwritten),
+2 = done, but the input is damaged and only the readable part is scored.
 
 ## What's new in 0.2.2
 
@@ -65,7 +65,7 @@ its last frame.
 `cargo test`: spiral geometry, scores, saliency on a synthetic box, flat frames, hold logic; end to end: a synthetic
 640x360 video (hidden and visible CSV byte-identical, box on the phi point → score ≥ 90, centre → ~29, overlay keeps
 size/frame count/audio, phi line pixel check), a still image in and a real PNG out, an EXIF-rotated photo,
-odd sizes, wide pixels and awkward file names, a cut-off video, and refusing outputs that would overwrite the input or each other.
+odd sizes, wide pixels and awkward file names, a video to a WebP still, a cut-off video, and refusing outputs that would overwrite the input or each other.
 Speed on 1080p60 game footage: ~113 fps hidden; with the overlay ~45 fps on 1920x804.
 
 ## Limits
