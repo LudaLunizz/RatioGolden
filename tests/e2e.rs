@@ -200,7 +200,9 @@ fn flat_frames_have_full_empty_rows() {
     let t = "flat";
     let (src, csv) = (tmp(t, "flat.mp4"), tmp(t, "flat.csv"));
     ffmpeg(&["-f", "lavfi", "-i", "color=c=gray:s=64x36:r=5:d=1", s(&src)]);
-    assert!(Command::new(BIN).args([s(&src), "--csv", s(&csv)]).status().unwrap().success());
+    let run = Command::new(BIN).args([s(&src), "--csv", s(&csv)]).output().unwrap();
+    let log = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success() && log.contains("5 frames, 0 with a subject, mean score none,"), "{log}");
     let text = std::fs::read_to_string(&csv).unwrap();
     let rows: Vec<Vec<&str>> = text.lines().map(|l| l.split(',').collect()).collect();
     assert_eq!(rows.len(), 6, "{text}");

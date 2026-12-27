@@ -49,7 +49,8 @@ Then in Claude Code: `/ratio-golden some-video.mp4` or "golden ratio check on pa
 ## CSV columns
 
 `frame, time_s, subject_x, subject_y, grid_point, grid_dist, spiral_eye, spiral_dist, match, score`
-(`match` = `grid` or `spiral`, whichever is closer; empty fields = no subject in that frame.)
+(`match` = `grid` or `spiral`, whichever is closer; empty fields = no subject in that frame.
+When no frame has one, the summary line says `mean score none`.)
 
 ## Overlay (`--show`)
 

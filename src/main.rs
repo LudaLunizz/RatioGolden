@@ -592,9 +592,9 @@ fn run() -> Result<ExitCode, String> {
         return Err("ffmpeg could not write the overlay".into());
     }
     std::fs::write(&csv_path, csv).map_err(csv_err)?;
-    let mean = if found > 0 { total / found as f64 } else { 0.0 };
+    let mean = if found > 0 { format!("{:.1}", total / found as f64) } else { "none".into() };
     let pct = 100.0 * good as f64 / n as f64;
-    eprintln!("\r{n} frames, {found} with a subject, mean score {mean:.1}, {pct:.0}% of frames >= {GOOD}");
+    eprintln!("\r{n} frames, {found} with a subject, mean score {mean}, {pct:.0}% of frames >= {GOOD}");
     eprintln!("csv: {csv_path}");
     if let Some(out) = show {
         eprintln!("overlay: {out}");
