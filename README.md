@@ -25,6 +25,8 @@ Full history in [CHANGELOG.md](CHANGELOG.md).
 
 ## Install
 
+Building needs Rust 1.94 or newer.
+
 ```
 git clone https://github.com/LudaLunizz/RatioGolden && cd RatioGolden
 cargo build --release
@@ -64,7 +66,7 @@ its last frame.
 640x360 video (hidden and visible CSV byte-identical, box on the phi point → score ≥ 90, centre → ~29, overlay keeps
 size/frame count/audio, phi line pixel check), a still image in and a real PNG out, an EXIF-rotated photo,
 odd sizes, wide pixels and awkward file names, a cut-off video, and refusing outputs that would overwrite the input or each other.
-Speed on 1080p60 game footage: ~113 fps hidden, ~63 fps with the old pixel overlay (about 1.2 GB RAM); the anti-aliased overlay runs at ~45 fps on 1920x804.
+Speed on 1080p60 game footage: ~113 fps hidden; with the overlay ~45 fps on 1920x804.
 
 ## Limits
 

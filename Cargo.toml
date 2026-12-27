@@ -2,6 +2,7 @@
 name = "ratio-golden"
 version = "0.2.2"
 edition = "2024"
+rust-version = "1.94"
 description = "Scores the golden-ratio composition of every frame of a video or image (CSV, optional overlay)"
 license = "GPL-3.0-only"
 repository = "https://github.com/LudaLunizz/RatioGolden"

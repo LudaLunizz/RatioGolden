@@ -3,7 +3,8 @@
 //! Per frame: a saliency map (Achanta 2009 frequency-tuned: each cell's Lab colour distance to
 //! the frame mean) gives the subject point; that point is measured against the four phi-grid
 //! points (0.382 / 0.618) and the four golden-spiral eyes (0.276 / 0.724).
-//! Hidden: writes a per-frame CSV. Visible (`--show OUT`): also renders the overlay video.
+//! Hidden: writes a per-frame CSV. Visible (`--show OUT`): also renders the overlay, as a
+//! video or an image depending on OUT's extension.
 //! Needs ffmpeg + ffprobe on PATH.
 
 use std::f64::consts::FRAC_PI_2;
