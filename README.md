@@ -15,11 +15,10 @@ ratio-golden IMAGE --show OUT.png          # an image in, the overlay as an imag
 Exit code: 0 = done, 1 = failed (an existing CSV is left as it was; an existing overlay may already be overwritten),
 2 = done, but the input is damaged and only the readable part is scored.
 
-## What's new in 0.2.3
+## What's new in 0.2.4
 
-- `--show OUT.webp` with a video gives one still (the last frame), like the other image types, instead of an animation.
-- A failed or stopped run no longer leaves an empty CSV behind.
-- Skill: a page or image without a subject is no longer ranked as the worst score.
+- When no frame has a subject, the summary line says `mean score none` instead of `mean score 0.0`, which looked like a
+  bad score. Scripts that read a number there need to allow for `none`.
 
 Full history in [CHANGELOG.md](CHANGELOG.md).
 

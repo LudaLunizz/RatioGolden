@@ -1,9 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.2.4 (2026-12-27)
 
 - When no frame has a subject, the summary line says `mean score none` instead of `mean score 0.0`, which looked like a bad
-  score. Scripts that read a number there need to allow for `none`.
+  score. Scripts that read a number there need to allow for `none` (#24).
 
 ## 0.2.3 (2026-12-27)
 
