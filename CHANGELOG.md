@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `--show OUT.webp` with a video gives the last frame, like the other image types, instead of an animation.
+- A failed or stopped run no longer leaves an empty new CSV behind.
+- Skill: a page or image without a subject is no longer ranked as the worst score.
+- Building needs Rust 1.94 or newer; this is now checked (the docs said 1.85).
+
 ## 0.2.2 (2026-12-26)
 
 - A damaged or cut-off input is no longer passed off as a clean result: the readable part is still scored, with a

@@ -474,8 +474,16 @@ fn run() -> Result<ExitCode, String> {
     // Opened before the encoder starts, so a bad CSV path does not cost an existing overlay, but not emptied:
     // only a finished run replaces an existing CSV. Kept open so the reader of a named pipe stays connected.
     let csv_err = |e: std::io::Error| format!("{csv_path}: {e}");
-    let _csv_open = OpenOptions::new().write(true).create(true).truncate(false).open(&csv_path).map_err(csv_err)?;
-    if show.as_ref().is_some_and(|out| same_file(out, &csv_path)) {
+    let created = File::create_new(&csv_path).is_ok();
+    let csv_open = OpenOptions::new().write(true).create(true).truncate(false).open(&csv_path).map_err(csv_err)?;
+    let same_out = show.as_ref().is_some_and(|out| same_file(out, &csv_path));
+    if created {
+        // The path works; gone again until the run has finished, so a failed or stopped run leaves no empty CSV.
+        drop(csv_open);
+        // lint-allow(drop-call-result): if it stays, the finished run writes into it
+        let _ = std::fs::remove_file(&csv_path);
+    }
+    if same_out {
         return Err(format!("--csv and --show are the same file: {csv_path}"));
     }
 
@@ -501,7 +509,12 @@ fn run() -> Result<ExitCode, String> {
             let (sar, out_url) = (&v.sar, file_url(out));
             if is_image(out) {
                 // still image: ffmpeg picks the codec from the extension; -update keeps the last frame
-                c.args(["-vf", &format!("setsar={sar}"), "-update", "1", &out_url]);
+                c.args(["-vf", &format!("setsar={sar}"), "-update", "1"]);
+                if out.to_lowercase().ends_with(".webp") {
+                    // ffmpeg's own choice for .webp is an animation of every frame
+                    c.args(["-c:v", "libwebp", "-f", "image2"]);
+                }
+                c.arg(&out_url);
             } else {
                 // yuv420p needs even sides: an odd frame loses its last column/row
                 let vf = format!(
