@@ -11,7 +11,7 @@ commands; the [README](README.md) says what RatioGolden does.
 | `tests/e2e.rs` | end-to-end tests on synthetic video and images made with ffmpeg |
 | `skill/ratio-golden/SKILL.md` | the Claude Code skill (videos, images, PDFs, office documents) |
 
-Needs a Rust toolchain (edition 2024, Rust 1.85 or newer) and `ffmpeg` + `ffprobe` on PATH (also for the tests).
+Needs a Rust toolchain (edition 2024, Rust 1.94 or newer) and `ffmpeg` + `ffprobe` on PATH (also for the tests).
 There are no crate dependencies.
 
 ## Before you open a pull request

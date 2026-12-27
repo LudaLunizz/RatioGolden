@@ -26,7 +26,7 @@ Only the latest release (or the latest `main`, while there is no release) gets s
 - Writing the CSV and the overlay file: a path that would overwrite the input must be refused.
 - The skill: the shell commands it tells Claude Code to run (`pdftoppm`, `soffice`, `ratio-golden`) on file names the user gives.
 
-RatioGolden uses no network, no credentials and no crate dependencies.
+RatioGolden opens no network connection itself and uses no credentials and no crate dependencies. An input that is not a local file (a URL) is handed to ffmpeg, which may connect to it.
 
 ## What is not a vulnerability by itself
 
