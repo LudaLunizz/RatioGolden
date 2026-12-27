@@ -1,9 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.2.3 (2026-12-27)
 
-- `--show OUT.webp` with a video gives the last frame, like the other image types, instead of an animation.
-- A failed or stopped run no longer leaves an empty new CSV behind.
+- `--show OUT.webp` with a video gives the last frame, like the other image types, instead of an animation (#20).
+- A failed or stopped run no longer leaves an empty new CSV behind (#20).
 - Skill: a page or image without a subject is no longer ranked as the worst score.
 - Building needs Rust 1.94 or newer; this is now checked (the docs said 1.85).
 

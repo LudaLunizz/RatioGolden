@@ -15,11 +15,11 @@ ratio-golden IMAGE --show OUT.png          # an image in, the overlay as an imag
 Exit code: 0 = done, 1 = failed (an existing CSV is left as it was; an existing overlay may already be overwritten),
 2 = done, but the input is damaged and only the readable part is scored.
 
-## What's new in 0.2.2
+## What's new in 0.2.3
 
-- A damaged or cut-off input is reported: the readable part is still scored, but the exit code is now 2 instead of 0.
-- Images with `%` in the name work (`50%done.png`, `my%20drawing.jpg`).
-- An existing CSV is only replaced once the run has finished, so a failed overlay no longer costs it.
+- `--show OUT.webp` with a video gives one still (the last frame), like the other image types, instead of an animation.
+- A failed or stopped run no longer leaves an empty CSV behind.
+- Skill: a page or image without a subject is no longer ranked as the worst score.
 
 Full history in [CHANGELOG.md](CHANGELOG.md).
 
