@@ -22,6 +22,8 @@ const SHARP: i32 = 4;
 const FLAT: f64 = 3.0;
 /// Normalized distance where the score reaches 0: the gap between the two phi lines (0.236).
 const SCORE_RANGE: f64 = 2.0 / PHI - 1.0;
+/// A frame with at least this score counts as well composed in the summary.
+const GOOD: f64 = 70.0;
 const CORNERS: [&str; 4] = ["top-left", "top-right", "bottom-left", "bottom-right"];
 
 const USAGE: &str = "usage: ratio-golden VIDEO|IMAGE [--csv OUT.csv] [--show OUT.mp4|OUT.png]
@@ -373,13 +375,11 @@ fn probe(path: &str) -> Result<Video, String> {
     let (Some(w), Some(h), Some(fps)) = (num("width"), num("height"), get("r_frame_rate")) else {
         return Err(format!("{path}: no video stream ({})", String::from_utf8_lossy(&out.stderr).trim()));
     };
-    let fps_f = match fps.split_once('/') {
-        Some((n, d)) => n.parse::<f64>().unwrap_or(0.0) / d.parse::<f64>().unwrap_or(0.0),
-        None => fps.parse().unwrap_or(0.0),
-    };
-    if !fps_f.is_finite() || fps_f <= 0.0 {
+    let (rate, per) = fps.split_once('/').unwrap_or((fps, "1"));
+    let fps_f = rate.parse::<f64>().ok().zip(per.parse::<f64>().ok()).map(|(n, d)| n / d);
+    let Some(fps_f) = fps_f.filter(|f| f.is_finite() && *f > 0.0) else {
         return Err(format!("{path}: unknown frame rate {fps}"));
-    }
+    };
     // ffmpeg auto-rotates phone video and photos, so a 90-degree rotation swaps the decoded size.
     let turned = get("rotation").and_then(|r| r.parse::<i32>().ok()).is_some_and(|r| r.rem_euclid(180) == 90);
     let (w, h) = if turned { (h, w) } else { (w, h) };
@@ -540,7 +540,7 @@ fn run() -> Result<ExitCode, String> {
                 let (g, s, b) = (a.grid.0, a.spiral.0, a.best());
                 found += 1;
                 total += a.score;
-                good += usize::from(a.score >= 70.0);
+                good += usize::from(a.score >= GOOD);
                 format!(
                     "{n},{t:.4},{:.4},{:.4},{},{:.4},{},{:.4},{},{:.0}\n",
                     a.x, a.y, CORNERS[g.corner], a.grid.1, CORNERS[s.corner], a.spiral.1, b.kind, a.score
@@ -580,8 +580,8 @@ fn run() -> Result<ExitCode, String> {
     }
     std::fs::write(&csv_path, csv).map_err(csv_err)?;
     let mean = if found > 0 { total / found as f64 } else { 0.0 };
-    let pct = if n > 0 { 100.0 * good as f64 / n as f64 } else { 0.0 };
-    eprintln!("\r{n} frames, {found} with a subject, mean score {mean:.1}, {pct:.0}% of frames >= 70");
+    let pct = 100.0 * good as f64 / n as f64;
+    eprintln!("\r{n} frames, {found} with a subject, mean score {mean:.1}, {pct:.0}% of frames >= {GOOD}");
     eprintln!("csv: {csv_path}");
     if let Some(out) = show {
         eprintln!("overlay: {out}");

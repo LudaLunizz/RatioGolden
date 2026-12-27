@@ -11,6 +11,7 @@ fn ffmpeg(args: &[&str]) {
 
 /// Per-test temp dir (tests run in parallel); removed when the test passes.
 fn tmp(test: &str, name: &str) -> PathBuf {
+    // lint-allow(fixed-temp-path): named for the test and the pid; kept after a failure to look into
     let d = std::env::temp_dir().join(format!("ratio-golden-e2e-{}-{test}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     d.join(name)
@@ -186,6 +187,23 @@ fn bad_outputs_leave_existing_files_alone() {
     assert_eq!(std::fs::read(&prev).unwrap(), b"keep");
     let same = tmp(t, "same.mp4");
     assert!(!run(&[s(&src), "--csv", s(&same), "--show", s(&same)]), "one new file for both outputs");
+    std::fs::remove_dir_all(src.parent().unwrap()).unwrap();
+}
+
+/// A frame without a subject keeps its row: every column is there, only the frame and time are filled in.
+#[test]
+fn flat_frames_have_full_empty_rows() {
+    let t = "flat";
+    let (src, csv) = (tmp(t, "flat.mp4"), tmp(t, "flat.csv"));
+    ffmpeg(&["-f", "lavfi", "-i", "color=c=gray:s=64x36:r=5:d=1", s(&src)]);
+    assert!(Command::new(BIN).args([s(&src), "--csv", s(&csv)]).status().unwrap().success());
+    let text = std::fs::read_to_string(&csv).unwrap();
+    let rows: Vec<Vec<&str>> = text.lines().map(|l| l.split(',').collect()).collect();
+    assert_eq!(rows.len(), 6, "{text}");
+    for r in &rows[1..] {
+        assert_eq!(r.len(), rows[0].len(), "{r:?}");
+        assert!(!r[1].is_empty() && r[2..].iter().all(|f| f.is_empty()), "{r:?}");
+    }
     std::fs::remove_dir_all(src.parent().unwrap()).unwrap();
 }
 
